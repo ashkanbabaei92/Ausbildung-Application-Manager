@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# VBA modules must keep CRLF line endings (Excel import)
+*.bas -text
+*.cls -text
+*.frm -text

@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.xlsm
+*.xlsx
+*.xls
+~$*
+.lo_profile/
+*.log
+/tmp/
+.pytest_cache/
