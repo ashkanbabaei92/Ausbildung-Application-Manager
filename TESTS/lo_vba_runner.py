@@ -8,7 +8,8 @@ not prove that Microsoft Excel's VBA editor will compile the modules.
 
 Usage:
   python3 TESTS/lo_vba_runner.py [--modules modCalendar ...] [--call Func ...]
-Default: load VBA/modCalendar.bas and call modCalendar.CalendarSelfTestReport.
+Default: load every VBA/*.bas and TESTS/vba/*.bas, then call
+modCalendar.CalendarSelfTestReport and every function in TESTS/vba/CALLS.txt.
 Exit status 0 only if every called function returns text starting with "PASS".
 """
 from __future__ import annotations
@@ -65,9 +66,23 @@ def connect(port: int, timeout: float = 90.0):
     raise RuntimeError("cannot connect to LibreOffice: %s" % last)
 
 
-def run(modules, calls, vba_dir) -> int:
+def build_test_modules(tmp: str) -> None:
+    """Build TESTS/vba/*.bas (UTF-8 sources of the VBA test modules) into tmp."""
+    src = os.path.join(ROOT, "TESTS", "vba")
+    if not os.path.isdir(src):
+        return
+    sys.path.insert(0, os.path.join(ROOT, "TOOLS"))
+    import build_vba
+    if build_vba.build(src, tmp) != 0:
+        raise RuntimeError("building TESTS/vba failed")
+
+
+def run(modules, calls, vba_dir, extra_dirs=()) -> int:
     import uno
     from com.sun.star.beans import PropertyValue
+
+    test_dir = tempfile.mkdtemp(prefix="lo_tests_")
+    build_test_modules(test_dir)
 
     port = free_port()
     profile = tempfile.mkdtemp(prefix="lo_profile_")
@@ -85,7 +100,15 @@ def run(modules, calls, vba_dir) -> int:
             libs.createLibrary("Standard")
         lib = libs.getByName("Standard")
         for name in modules:
-            src = prepare_source(os.path.join(vba_dir, name + ".bas"))
+            path = None
+            for d in (vba_dir, test_dir) + tuple(extra_dirs) + (os.path.join(ROOT, "VBA"),):
+                cand = os.path.join(d, name + ".bas")
+                if os.path.isfile(cand):
+                    path = cand
+                    break
+            if path is None:
+                raise RuntimeError("module %s not found" % name)
+            src = prepare_source(path)
             if lib.hasByName(name):
                 lib.removeByName(name)
             lib.insertByName(name, src)
@@ -123,17 +146,33 @@ def run(modules, calls, vba_dir) -> int:
         except Exception:  # noqa: BLE001
             proc.kill()
         shutil.rmtree(profile, ignore_errors=True)
+        shutil.rmtree(test_dir, ignore_errors=True)
     return status
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--vba-dir", default=os.path.join(ROOT, "VBA"))
-    ap.add_argument("--modules", nargs="*", default=["modCalendar"])
-    ap.add_argument("--call", nargs="*", dest="calls",
-                    default=["modCalendar.CalendarSelfTestReport"])
+    ap.add_argument("--extra-dir", nargs="*", default=[], help="more directories with .bas files")
+    ap.add_argument("--modules", nargs="*", default=None,
+                    help="module names; default: all VBA/*.bas plus TESTS/vba/*.bas")
+    ap.add_argument("--call", nargs="*", dest="calls", default=None,
+                    help="Module.Function to call; default: calendar self test and every "
+                         "Test*Report function listed in TESTS/vba/CALLS.txt")
     a = ap.parse_args()
-    return run(a.modules, a.calls, a.vba_dir)
+    modules, calls = a.modules, a.calls
+    if modules is None:
+        modules = sorted(f[:-4] for f in os.listdir(a.vba_dir) if f.endswith(".bas"))
+        tdir = os.path.join(ROOT, "TESTS", "vba")
+        if os.path.isdir(tdir):
+            modules += sorted(f[:-4] for f in os.listdir(tdir) if f.endswith(".bas"))
+    if calls is None:
+        calls = ["modCalendar.CalendarSelfTestReport"]
+        listing = os.path.join(ROOT, "TESTS", "vba", "CALLS.txt")
+        if os.path.isfile(listing):
+            with open(listing, encoding="utf-8") as fh:
+                calls += [ln.strip() for ln in fh if ln.strip() and not ln.startswith("#")]
+    return run(modules, calls, a.vba_dir, tuple(a.extra_dir))
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ Checks (per file unless noted):
   E009 duplicate module name across files (cross-file)
   E010 duplicate Public procedure name across modules (cross-file; ambiguous
        unqualified calls)
-  E011 call to a module-qualified procedure that does not exist (cross-file)
+  E011 reference to modX.Name where modX has no such Public procedure/variable/constant (cross-file)
   W001 line longer than 160 characters (readability)
   W002 'On Error Resume Next' without a later 'On Error GoTo 0'/'Exit' in proc
   W003 tab characters in code
@@ -44,6 +44,8 @@ PROC_RE = re.compile(
     r"^\s*(?:(Public|Private|Friend)\s+)?(?:Static\s+)?"
     r"(Sub|Function|Property\s+(?:Get|Let|Set))\s+(\w+)", re.IGNORECASE)
 END_PROC_RE = re.compile(r"^\s*End\s+(Sub|Function|Property)\b", re.IGNORECASE)
+# module-level Public/Global variable or constant:  Public [Const] name
+DECL_RE = re.compile(r"^\s*(Public|Global)\s+(?:Const\s+)?(\w+)", re.IGNORECASE)
 QUALIFIED_CALL_RE = re.compile(r"\b(mod[A-Z]\w+)\.(\w+)")
 
 
@@ -105,7 +107,8 @@ def _block_events(code: str) -> List[Tuple[str, str]]:
 def lint_text(text: str, filename: str, is_generated: bool,
               strict_ascii: bool) -> Tuple[List[Issue], Dict]:
     issues: List[Issue] = []
-    info = {"procs": {}, "public_procs": set(), "module": None, "calls": []}
+    info = {"procs": {}, "public_procs": set(), "module": None, "calls": [],
+            "members": set()}
     raw_lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if raw_lines and raw_lines[-1] == "":
         raw_lines.pop()
@@ -157,6 +160,9 @@ def lint_text(text: str, filename: str, is_generated: bool,
         # declarations at module level like 'Declare Function' do not open blocks
         if re.match(r"^(public\s+|private\s+)?declare\s", code, re.IGNORECASE):
             continue
+        dm = DECL_RE.match(code)
+        if dm and not PROC_RE.match(code):
+            info["members"].add(dm.group(2).lower())
         pm = PROC_RE.match(code)
         if pm and not re.match(r"^\s*exit\s", code, re.IGNORECASE):
             name = pm.group(3)
@@ -246,17 +252,15 @@ def lint_dir(directory: str, is_generated: bool, strict_ascii: bool,
         if len(mods) > 1:
             issues.append(Issue("ERROR", "E010", ",".join(mods), 0,
                                 "public procedure '%s' defined in several modules (ambiguous)" % p))
-    # cross-file: qualified calls must exist
+    # cross-file: qualified references must exist (procedure, public variable or constant)
     for mod, info in infos.items():
-        for target, proc, line in info["calls"]:
-            if target in infos:
-                tprocs = {k.split("(")[0].lower() for k in infos[target]["procs"]}
-                consts = True  # constants / types are not tracked; only flag unknown procs conservatively
-                if proc.lower() not in tprocs and not proc.isupper() and not proc.lower().startswith(("cal_", "app_", "col_", "fu_", "doc_")):
-                    # enums/consts commonly start with upper-case prefixes; skip if prefix looks like constant
-                    if not re.match(r"^[A-Z][A-Z0-9_]+$", proc) and not re.match(r"^(Col|Cfg|Sh|Const)[A-Z_]", proc):
-                        issues.append(Issue("ERROR", "E011", infos[mod]["module"], line,
-                                            "call to %s.%s: no such procedure" % (target, proc)))
+        for target, member, line in info["calls"]:
+            if target in infos and target != mod:
+                known = {k.split("(")[0].lower() for k in infos[target]["procs"]} | infos[target]["members"]
+                if member.lower() not in known:
+                    issues.append(Issue("ERROR", "E011", infos[mod]["module"], line,
+                                        "reference to %s.%s: no such public procedure/variable/constant"
+                                        % (target, member)))
     return issues, len(names)
 
 
