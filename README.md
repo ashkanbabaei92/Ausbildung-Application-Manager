@@ -11,14 +11,77 @@ Excel VBA Bewerbungsmanagementsystem für Ausbildungsplätze in Deutschland
 | `TESTS/` | Python reference, pytest tests, LibreOffice runner, VBA test modules (`TESTS/vba/`) |
 
 Modules: `modCalendar` (Jalali/Gregorian library), `modCalendarSheet` (worksheet
-function `JalaliText`), `modUtilities`, `modValidation`, `modApplications`.
+function `JalaliText`), `modUtilities`, `modStatus` (application statuses),
+`modValidation`, `modApplications`. Import all six `VBA/*.bas` files.
+
+## Application statuses: `modStatus`
+
+`modStatus` is the single source of truth for the status names. No other module may
+write a status as a string literal (checked by `TESTS/test_status.py`).
+
+| Official status (display order) | Kind | Constant / function |
+|---|---|---|
+| `Entwurf` | open | `STATUS_DRAFT` |
+| `Beworben` | open | `STATUS_APPLIED` |
+| `Eingangsbestätigung` | open | `StatusConfirmation()` |
+| `Rückfrage` | open | `StatusInquiry()` |
+| `Vorstellungsgespräch` | open | `StatusInterview()` |
+| `Probearbeit` | open | `STATUS_TRIAL_WORK` |
+| `Zusage` | closed | `STATUS_OFFER` |
+| `Absage` | closed | `STATUS_REJECTED` |
+| `Zurückgezogen` | closed | `StatusWithdrawn()` |
+| `Keine Antwort` | closed | `STATUS_NO_RESPONSE` |
+
+Names with umlauts are functions because the generated ASCII modules cannot contain
+them in a `Const`.
+
+Public interface (all pure, no worksheet access, never raise):
+
+| Function | Meaning |
+|---|---|
+| `OfficialStatuses()` | all 10 statuses in display order (0-based array, fresh copy per call) |
+| `OfficialClosedStatuses()` / `OfficialOpenStatuses()` | the 4 closed / the 6 open statuses |
+| `IsOfficialStatus(v)` | `v` is an official status |
+| `IsOfficialClosedStatus(v)` / `IsOfficialOpenStatus(v)` | closed / open (open = official and not closed) |
+| `IsDraftStatus(v)` | `v` is `Entwurf` (only status allowed without application date) |
+| `IsDecisionStatus(v)` | `Zusage` or `Absage` (response date is filled automatically) |
+| `CanonicalStatus(v)` | official spelling (`"absage"` -> `"Absage"`), `""` if unknown |
+| `InitialStatusFor(hasDate)` | `Beworben` with application date, else `Entwurf` |
+
+Rules: comparison is case-insensitive and ignores leading/trailing blanks (not tabs);
+an unknown value, `Empty`, `Null`, a number, an array or an error value is never an
+error - `Is*` return `False`, `CanonicalStatus` returns `""`. An unknown status is
+neither open nor closed.
+
+Dependencies: `modStatus` -> `modUtilities` only. `modApplications` (default lists,
+initial status, draft/decision handling) and `modValidation` (draft rule) depend on
+`modStatus`. `modUtilities`, `modCalendar`, `modCalendarSheet` do not (no cycle).
+
+Design decisions and limits:
+
+1. The sheet `Listen` may still replace the status lists at run time
+   (`modApplications.GetStatuses` / `GetClosedStatuses`, unchanged). `modStatus` answers
+   only for the **built-in** statuses. Behaviour that is tied to a name
+   (`Entwurf` without date, `Zusage`/`Absage` fill the response date) therefore keeps
+   working with these names even if the sheet list is edited; a custom status from the
+   sheet is valid for validation but is unknown to `modStatus`.
+2. `modApplications.DefaultStatuses` / `DefaultClosedStatuses` keep their names and now
+   return the `modStatus` lists. `IsClosedStatus` / `IsClosedStatusIn` still use the
+   (possibly customised) sheet list, not `modStatus`.
+3. `modApplications.APP_DEFAULT_STATUS` was a `Const` and is now a parameterless
+   `Function` with the same value (`Beworben`). Calling code `x = APP_DEFAULT_STATUS`
+   is unchanged; only use in a `Const` expression would no longer compile. Nothing in
+   the repository does that. Reason: a `Const` that points to a constant of another
+   module did not compile in LibreOffice Basic.
+4. Not part of this step: migration of old status values in existing Excel data,
+   changes to sheets or CRUD, transactional rollback.
 
 ## Commands
 
 ```bash
 python3 TOOLS/build_vba.py          # SRC -> VBA (must be committed together)
 python3 TOOLS/lint_vba.py           # lint SRC and VBA
-python3 -m pytest -q TESTS          # all tests (~65 s, starts LibreOffice)
+python3 -m pytest -q TESTS          # all tests (~70 s, starts LibreOffice)
 python3 TESTS/lo_vba_runner.py      # VBA self tests in LibreOffice (~50 s)
 ```
 
@@ -34,7 +97,7 @@ The column "Bewerbungsdatum (persisch)" of sheet "Bewerbungen" contains the form
 ```
 
 `JalaliText` is a VBA user-defined function in `modCalendarSheet`. **It exists only
-while that module is part of the workbook** - import all five `VBA/*.bas` modules and
+while that module is part of the workbook** - import all six `VBA/*.bas` modules and
 save as `.xlsm`. Without the module the cell shows `#NAME?`.
 
 ```
@@ -93,7 +156,8 @@ in an independent engine, but it is not Excel. Known differences, all found whil
 3. Save as `.xlsm`. In the Immediate window (Ctrl+G) run
    `?modCalendar.CalendarSelfTestReport()` (about a minute) - expected `PASS: 100023 checks`;
    `?modTestCore.TestCoreReport()` - `PASS: 123 checks`;
-   `?modTestSheet.TestCalendarSheetReport()` - `PASS: 55 checks`.
+   `?modTestSheet.TestCalendarSheetReport()` - `PASS: 55 checks`;
+   `?modTestStatus.TestStatusReport()` - `PASS: 237 checks`.
 4. In an empty sheet type into A1 `07.12.2026` (or a real date) and in B1 `=JalaliText(A1)`.
    Expected `1405/09/16`, no `#NAME?`.
 5. Check further: A1 empty -> B1 empty; A1 `31.02.2026` -> `#VALUE!`;

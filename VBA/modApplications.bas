@@ -39,7 +39,6 @@ Public Const APP_COL_MODIFIED As Long = 21
 Public Const APP_COL_COUNT As Long = 21
 
 Public Const APP_ID_PREFIX As String = "B"
-Public Const APP_DEFAULT_STATUS As String = "Beworben"
 
 '-------------------------------------------------------------------------------
 ' Static definitions
@@ -54,14 +53,20 @@ Public Function AppHeaders() As Variant
         "Notizen", "Erstellt am", "Ge" & ChrW(228) & "ndert am")
 End Function
 
+' Status of a new application that has an application date.  A function instead of
+' a Const: a Const that refers to another module's constant does not compile in
+' LibreOffice Basic.  Callers write APP_DEFAULT_STATUS exactly as before.
+Public Function APP_DEFAULT_STATUS() As String
+    APP_DEFAULT_STATUS = modStatus.STATUS_APPLIED
+End Function
+
+' The built-in status lists are owned by modStatus (official spelling and order).
 Public Function DefaultStatuses() As Variant
-    DefaultStatuses = Array("Entwurf", "Beworben", "Eingangsbest" & ChrW(228) & "tigung", _
-        "R" & ChrW(252) & "ckfrage", "Vorstellungsgespr" & ChrW(228) & "ch", "Probearbeit", _
-        "Zusage", "Absage", "Zur" & ChrW(252) & "ckgezogen", "Keine Antwort")
+    DefaultStatuses = modStatus.OfficialStatuses()
 End Function
 
 Public Function DefaultClosedStatuses() As Variant
-    DefaultClosedStatuses = Array("Zusage", "Absage", "Zur" & ChrW(252) & "ckgezogen", "Keine Antwort")
+    DefaultClosedStatuses = modStatus.OfficialClosedStatuses()
 End Function
 
 Public Function DefaultSources() As Variant
@@ -306,11 +311,7 @@ Public Function AddApplication(ByVal rec As Variant, ByRef newId As String, _
     sources = GetSources()
     priorities = GetPriorities()
     If Len(modUtilities.CellText(r(APP_COL_STATUS))) = 0 Then
-        If Len(modUtilities.CellText(r(APP_COL_APPDATE))) > 0 Then
-            r(APP_COL_STATUS) = APP_DEFAULT_STATUS
-        Else
-            r(APP_COL_STATUS) = "Entwurf"
-        End If
+        r(APP_COL_STATUS) = modStatus.InitialStatusFor(Len(modUtilities.CellText(r(APP_COL_APPDATE))) > 0)
     End If
     Canonicalize r, statuses, sources, priorities
 
@@ -436,13 +437,13 @@ Public Function SetApplicationStatus(ByVal id As String, ByVal newStatus As Stri
         Exit Function
     End If
     If Len(modUtilities.CellText(ws.Cells(rowNumber, APP_COL_APPDATE).Value)) = 0 _
-       And StrComp(canon, "Entwurf", vbTextCompare) <> 0 Then
-        message = "Bitte zuerst ein Bewerbungsdatum eintragen (nur der Status ""Entwurf"" geht ohne)."
+       And Not modStatus.IsDraftStatus(canon) Then
+        message = "Bitte zuerst ein Bewerbungsdatum eintragen (nur der Status """ & modStatus.STATUS_DRAFT & """ geht ohne)."
         Exit Function
     End If
     rec = NewRecord()
     rec(APP_COL_STATUS) = canon
-    If StrComp(canon, "Zusage", vbTextCompare) = 0 Or StrComp(canon, "Absage", vbTextCompare) = 0 Then
+    If modStatus.IsDecisionStatus(canon) Then
         If Len(modUtilities.CellText(ws.Cells(rowNumber, APP_COL_RESPONSE).Value)) = 0 Then
             rec(APP_COL_RESPONSE) = CDbl(modUtilities.TodayDate())
         End If
@@ -500,7 +501,7 @@ End Function
 ' Preparing a new row (used by PrepareNewApplication)
 '-------------------------------------------------------------------------------
 
-' Appends a row with a reserved ID, status "Entwurf" and the stamps.  Returns the
+' Appends a row with a reserved ID, the draft status (modStatus) and the stamps.  Returns the
 ' row number, or 0 if the sheet is missing.
 Public Function PrepareNewApplicationRow() As Long
     Dim ws As Worksheet
@@ -512,7 +513,7 @@ Public Function PrepareNewApplicationRow() As Long
     rowNumber = modUtilities.AppendRow(ws, modUtilities.TBL_APPLICATIONS, APP_COL_COUNT)
     ws.Cells(rowNumber, APP_COL_ID).NumberFormat = "@"
     ws.Cells(rowNumber, APP_COL_ID).Value = id
-    ws.Cells(rowNumber, APP_COL_STATUS).Value = "Entwurf"
+    ws.Cells(rowNumber, APP_COL_STATUS).Value = modStatus.STATUS_DRAFT
     ws.Cells(rowNumber, APP_COL_PHONE).NumberFormat = "@"
     WriteJalaliFormula ws, rowNumber
     ws.Cells(rowNumber, APP_COL_CREATED).NumberFormat = "DD.MM.YYYY HH:MM"

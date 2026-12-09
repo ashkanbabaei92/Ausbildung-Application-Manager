@@ -225,7 +225,7 @@ class TestNoNameError:
 
     def test_original_bug_reproduced_without_the_module(self):
         """Without modCalendarSheet the Phase-2b formula really yields #NAME? (the reported bug)."""
-        s = Session(["modCalendar", "modUtilities", "modValidation", "modApplications"])
+        s = Session(["modCalendar", "modUtilities", "modStatus", "modValidation", "modApplications"])
         try:
             s.put(0, 0, ("num", serial(2026, 12, 7)))
             formula = str(s.call("modApplications", "JalaliFormulaR1C1"))
@@ -461,8 +461,8 @@ class TestAgainstReference:
 
 @pytest.fixture(scope="module")
 def app_sess():
-    s = Session(["modCalendar", "modUtilities", "modValidation", "modCalendarSheet",
-                 "modApplications", "modTestSheet"],
+    s = Session(["modCalendar", "modUtilities", "modStatus", "modValidation",
+                 "modCalendarSheet", "modApplications", "modTestSheet"],
                 extra_sheets=("Bewerbungen", "Listen"))
     try:
         yield s

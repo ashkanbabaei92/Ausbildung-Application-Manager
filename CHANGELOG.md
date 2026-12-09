@@ -1,5 +1,56 @@
 # Changelog
 
+## Phase 3 - Central status module `modStatus` (2026-12-09)
+
+Base: `0caa4f3` (clean, identical to `origin/main`).
+
+### Problem
+The default status list lived in `modApplications.DefaultStatuses`, the closed list
+in `DefaultClosedStatuses` (separate literals), and `"Entwurf"` / `"Zusage"` /
+`"Absage"` were hard-coded in `modValidation` and in five places of `modApplications`.
+
+### Added
+- `SRC/modStatus.bas` (+ generated `VBA/modStatus.bas`): the 10 official statuses
+  (unchanged names and order), open/closed split, `OfficialStatuses`,
+  `OfficialClosedStatuses`, `OfficialOpenStatuses`, `IsOfficialStatus`,
+  `IsOfficialClosedStatus`, `IsOfficialOpenStatus`, `IsDraftStatus`, `IsDecisionStatus`,
+  `CanonicalStatus`, `InitialStatusFor`, constants `STATUS_*` and umlaut functions
+  `StatusConfirmation/Inquiry/Interview/Withdrawn`. Depends only on `modUtilities`.
+- `TESTS/vba/modTestStatus.bas`: `TestStatusReport` (237 pure checks, in `CALLS.txt`) and
+  `TestStatusSheetReport` (worksheet checks of `AddApplication`, `SetApplicationStatus`,
+  `PrepareNewApplicationRow`).
+- `TESTS/test_status.py`: 18 pytest tests (static: independent expected list, no status
+  literals in other modules, no cycle, SRC/VBA in sync; LibreOffice: both VBA reports,
+  sheet content, mutation test).
+
+### Changed (behaviour preserved)
+- `modApplications`: `DefaultStatuses` / `DefaultClosedStatuses` return the `modStatus`
+  lists; `AddApplication` uses `InitialStatusFor`; `SetApplicationStatus` uses
+  `IsDraftStatus` / `IsDecisionStatus`; `PrepareNewApplicationRow` uses `STATUS_DRAFT`.
+- `modValidation.ValidateApplicationRecord`: draft rule uses `modStatus.IsDraftStatus`;
+  the message text is unchanged.
+- `modApplications.APP_DEFAULT_STATUS`: `Const` -> parameterless `Function`, same value
+  (see README "Design decisions" no. 3; unused elsewhere in the repository).
+- `TESTS/test_calendar_sheet_lo.py`: `modStatus` added to the module lists of the
+  LibreOffice sessions (required because `modApplications` now references it).
+- README: `modStatus` section; module count five -> six.
+
+### Dependent modules
+`modApplications`, `modValidation` -> `modStatus` -> `modUtilities`.
+
+### Not done (out of scope)
+Migration of old status values in Excel data, sheet/database changes, CRUD rewrite,
+transactional rollback, full mutation testing.
+
+### Tests actually run
+- Baseline before the change: pytest 142 passed / 1 skipped (`jdatetime` not installed),
+  runner 100023 / 123 / 55 checks PASS.
+- After: build OK (6 modules), lint 0 errors / 0 warnings, pytest 160 passed / 1 skipped,
+  runner 100023 / 123 / 55 / 237 checks PASS.
+- Two hand-made mutations of `modStatus` ("Keine  Antwort" with double blank; "Keine
+  Antwort" removed from the closed list): both detected.
+- Microsoft Excel: NOT tested (not available).
+
 ## Phase 2c-1 - Fix `JalaliText` (#NAME?) in the application sheet (2026-12-09)
 
 ### Problem

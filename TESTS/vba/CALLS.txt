@@ -1,2 +1,3 @@
 modTestCore.TestCoreReport
 modTestSheet.TestCalendarSheetReport
+modTestStatus.TestStatusReport

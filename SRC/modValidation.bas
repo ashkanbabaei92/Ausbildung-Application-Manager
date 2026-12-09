@@ -436,8 +436,8 @@ Public Function ValidateApplicationRecord(ByVal rec As Variant, ByVal statuses A
         Else
             AddProblem p, "Bewerbungsdatum ist ung" & ChrW(252) & "ltig."
         End If
-    ElseIf Len(st) > 0 And StrComp(st, "Entwurf", vbTextCompare) <> 0 Then
-        AddProblem p, "Bewerbungsdatum fehlt (nur beim Status ""Entwurf"" optional)."
+    ElseIf Len(st) > 0 And Not modStatus.IsDraftStatus(st) Then
+        AddProblem p, "Bewerbungsdatum fehlt (nur beim Status """ & modStatus.STATUS_DRAFT & """ optional)."
     End If
     If Len(modUtilities.CellText(rec(modApplications.APP_COL_DEADLINE))) > 0 Then
         If Not ParseDateFlexible(rec(modApplications.APP_COL_DEADLINE), dX, wasJ) Then
