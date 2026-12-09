@@ -232,10 +232,16 @@ Private Sub WriteFields(ByVal ws As Worksheet, ByVal rowNumber As Long, ByVal re
     End If
 End Sub
 
-' Calculated column "Bewerbungsdatum (persisch)" - UDF JalaliText (modCalendarSheet).
+' Calculated column "Bewerbungsdatum (persisch)" - uses the worksheet function
+' JalaliText (module modCalendarSheet).  FormulaR1C1 always takes English
+' function names and "," separators, whatever the Excel language is.
+' The formula text is a function so that tests can check exactly what is written.
+Public Function JalaliFormulaR1C1() As String
+    JalaliFormulaR1C1 = "=IF(RC[-1]="""","""",JalaliText(RC[-1]))"
+End Function
+
 Private Sub WriteJalaliFormula(ByVal ws As Worksheet, ByVal rowNumber As Long)
-    ws.Cells(rowNumber, APP_COL_APPDATE_J).FormulaR1C1 = _
-        "=IF(RC[-1]="""","""",JalaliText(RC[-1]))"
+    ws.Cells(rowNumber, APP_COL_APPDATE_J).FormulaR1C1 = JalaliFormulaR1C1()
 End Sub
 
 ' Replaces list values by their official spelling.

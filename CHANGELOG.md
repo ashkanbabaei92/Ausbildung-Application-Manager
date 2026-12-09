@@ -1,5 +1,35 @@
 # Changelog
 
+## Phase 2c-1 - Fix `JalaliText` (#NAME?) in the application sheet (2026-12-09)
+
+### Problem
+`modApplications` wrote `=IF(RC[-1]="","",JalaliText(RC[-1]))` into column N, but no
+module defined `JalaliText`, so Excel showed `#NAME?` (reproduced in LibreOffice by a
+test that loads the workbook without the new module).
+
+### Added
+- `SRC/modCalendarSheet.bas` (+ generated `VBA/modCalendarSheet.bas`):
+  `JalaliText(dateValue [, format [, persianDigits]])` worksheet function and
+  `TryJalaliText` core. Reuses `modValidation.ParseDateFlexible` (input) and
+  `modCalendar.FormatJalaliFromDate` (output); no calendar logic duplicated.
+  Empty -> `""`, invalid -> `#VALUE!`, Persian/Arabic digits accepted, `#N/A` etc. passed through.
+- `modApplications.JalaliFormulaR1C1()` - single source of the formula text.
+- `TESTS/vba/modTestSheet.bas` - 55 VBA-level checks (listed in `CALLS.txt`) and a helper that
+  writes applications through the real code path.
+- `TESTS/test_calendar_sheet_lo.py` - 115 pytest tests with real cell formulas in
+  LibreOffice Calc; expected values from `TESTS/jalali_reference.py`.
+
+### Changed
+- `modApplications.WriteJalaliFormula` uses `JalaliFormulaR1C1()` (formula text unchanged).
+- README: usage of `JalaliText`, LibreOffice-vs-Excel differences, manual Excel test.
+
+### Tests actually run
+- Build OK (5 modules), lint 0 errors / 0 warnings, pytest 143 passed, LibreOffice runner:
+  `CalendarSelfTestReport` 100023, `TestCoreReport` 123, `TestCalendarSheetReport` 55 checks PASS.
+- Mutation check of the new module (6 hand-made faults: invalid->empty, no invisible-char
+  cleanup, digit flag ignored, empty->error, blank->error, wrong default format): all 6 detected.
+- Microsoft Excel: NOT tested (not available). See README "Testing limits".
+
 ## Phase 2a - Calendar module and build pipeline (2026-12-08)
 
 The repository contained only README.md / .gitattributes at the start of this
