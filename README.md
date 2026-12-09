@@ -70,11 +70,122 @@ Design decisions and limits:
    (possibly customised) sheet list, not `modStatus`.
 3. `modApplications.APP_DEFAULT_STATUS` was a `Const` and is now a parameterless
    `Function` with the same value (`Beworben`). Calling code `x = APP_DEFAULT_STATUS`
-   is unchanged; only use in a `Const` expression would no longer compile. Nothing in
-   the repository does that. Reason: a `Const` that points to a constant of another
-   module did not compile in LibreOffice Basic.
+   is unchanged. **Audit result (phase 3b):** the only reference in the repository is the
+   definition itself and one test check; nothing uses it in a `Const` expression, as an
+   `Optional` default value or in a `Select Case` label, so nothing breaks today.
+   Keeping it a `Const` was tried in LibreOffice Basic (VBA mode) and does **not**
+   work: `Public Const X As String = modStatus.STATUS_APPLIED` (qualified or not) makes
+   the whole module uncompilable - even a function that never reads `X` returns nothing.
+   A literal `Const X = "Beworben"` compiles, but would put a second copy of the status
+   name outside `modStatus` and defeat its purpose (single source of truth). This is
+   pinned by `test_cross_module_const_is_not_possible_in_libreoffice_basic`. Whether
+   **Microsoft Excel** accepts the cross-module `Const` was not tested (no Excel
+   available); it is likely, but not assumed. Decision: keep the `Function`. Limit: it
+   cannot be used where VBA needs a compile-time constant (a `Const` declaration or an
+   `Optional ... =` default value). `Case` labels may be function calls, so they are fine.
+   Name and value were not changed.
 4. Not part of this step: migration of old status values in existing Excel data,
    changes to sheets or CRUD, transactional rollback.
+
+## Custom statuses and the sheet "Listen" (audit result, phase 3b)
+
+Measured behaviour, pinned by `modTestStatus.TestCustomStatusSheetReport` (45 checks,
+LibreOffice) - nothing was changed in the program for this audit:
+
+| Question | Behaviour |
+|---|---|
+| Is a custom status accepted? | Yes, if it is in column A of `Listen` (case-insensitive); it is stored in the spelling of the sheet. It needs an application date (only `Entwurf` is exempt). |
+| `GetStatuses` / `GetClosedStatuses` | Unchanged: the sheet columns A / B (read up to the first blank cell, max. 50 entries); official lists only if the column is empty. |
+| `IsClosedStatus` / `IsClosedStatusIn` | Follow the **sheet** closed list. A custom status is open unless it is in column B. |
+| What does `modStatus` say about a custom status? | Unknown: not official, not open, not closed, `CanonicalStatus` = `""`. It is never treated as official. |
+| Name-tied behaviour (`Entwurf` without date, `Zusage`/`Absage` fill the response date) | Works with the official names even if the sheet list is customised. |
+
+Inconsistencies found (documented, **not** fixed because a fix would change behaviour):
+
+1. **Two definitions of "closed".** If an official closed status (e.g. `Zurückgezogen`)
+   is missing from column B, `modApplications.IsClosedStatus` says *open* while
+   `modStatus.IsOfficialClosedStatus` says *closed*. New code must decide which one it
+   needs; for per-user lists use `IsClosedStatus`, for the built-in meaning use `modStatus`.
+2. **Official status missing from column A is rejected** by `AddApplication` /
+   `SetApplicationStatus` ("Status ist nicht in der Liste"), although it is official.
+   If `Entwurf` is removed, a new application without status and date cannot be saved,
+   but `PrepareNewApplicationRow` still writes `Entwurf` into the row.
+3. **A row with an unknown legacy status cannot be edited.** `UpdateApplication`
+   validates the merged record, so even a change of the notes is rejected with
+   "Status ist nicht in der Liste: ..." until the status is set to a listed value with
+   `SetApplicationStatus`. The stored value is never overwritten silently (verified).
+4. A blank cell inside column A/B ends the list; entries below the gap are ignored.
+
+## Plan: migration of old status values (NOT implemented)
+
+Status: **design only.** No cell was changed, no migration code exists. This section is the
+agreed starting point for the next phase.
+
+### Facts and what is missing
+
+* Status is stored in sheet `Bewerbungen`, column 10 (`J`, `APP_COL_STATUS`), data from
+  row 5 (header row 4), plain text, one value per application row.
+* Allowed values: sheet `Listen`, column A (all statuses) and B (closed statuses), values
+  from row 5, at most 50, first blank ends the list. Fallback: the official lists.
+* Writes go through `UpdateApplication` / `SetApplicationStatus` (validated, sets
+  "Geändert am", fills the response date for `Zusage`/`Absage`) or `PrepareNewApplicationRow`.
+  A migration must **not** use them (side effects, rejection of unknown legacy values).
+* **No Excel workbook is part of the repository** (`*.xlsm`/`*.xlsx` are git-ignored) and the
+  modules that create the sheets (setup/main) are not in the repository either. The layout
+  above is derived from the constants in `modUtilities` / `modApplications` and was only
+  tested in synthetic LibreOffice workbooks. **Which old spellings really exist in the
+  users' files is unknown - no old value was assumed.** The mapping table below is a
+  proposal, to be confirmed against a real file before anything is written.
+
+### Classification (applied to every non-empty status cell)
+
+| Class | Rule | Action |
+|---|---|---|
+| A. unchanged | exact (case-sensitive) official spelling | nothing |
+| B. normalisable | differs from an official status only by case, leading/trailing blanks, non-breaking/tab/double blanks, or ASCII umlaut transliteration (`ae/oe/ue` for `ä/ö/ü`, e.g. `Rueckfrage`, `Zurueckgezogen`) - deterministic, no guessing | convert to the official spelling |
+| C. explicit mapping | listed in a user-confirmed mapping table (`alt` -> `neu`), never a built-in guess | convert |
+| D. custom | equals an entry of column A of `Listen` that is not official | keep (counted, reported) |
+| E. unknown | none of the above (also formulas, errors, numbers) | keep, list with row and ID |
+| F. empty | no status | keep, list (may be filled by a later, explicit decision) |
+
+A converted value must also be in column A of `Listen`; otherwise the row is reported as
+"target not in list" and **not** converted (it would fail validation afterwards).
+Custom statuses and unknown values are never deleted, renamed or overwritten.
+
+### Steps
+
+1. **Pre-checks (abort on failure):** sheets and headers match `AppHeaders`; sheet not
+   protected; no active filter hiding rows is *assumed* - all rows are read; `Listen`
+   lists readable.
+2. **Backup first:** `ThisWorkbook.SaveCopyAs` to `<name>_backup_YYYY-MM-DD_HHMMSS.xlsm`
+   next to the file. If the copy cannot be created or is empty, **stop** - nothing is changed.
+3. **Dry run (default, read-only):** classify all rows and show/write a report:
+   counts per class (A unchanged / B+C convertible / D custom / E unknown / F empty /
+   target-not-in-list), plus a list `ID | row | old value | new value` and the list of
+   unknown values with their frequency. Running it twice gives the same report.
+4. **Confirmation:** the real run needs an explicit "Yes" after the dry-run report; the
+   report shows how many cells will change.
+5. **Apply:** keep an in-memory copy of the old values of column J; change only the cells
+   of classes B/C, only column J, as plain text, without touching other columns (the
+   "Geändert am" stamp is **not** updated unless the owner decides otherwise - open
+   decision). Write cell by cell with an error handler.
+6. **Cancel / error:** on any error the old values from the in-memory copy are written
+   back and the backup file is reported. This is a best-effort undo for the one column,
+   **not** the general rollback system (out of scope); the backup is the real safety net.
+7. **Verification:** re-run the classification: convertible count must be 0 (idempotent),
+   unchanged + custom + unknown + empty must equal the number of rows, and the total row
+   count must be identical.
+
+### Limits and prerequisites
+
+* A real user workbook is required to confirm the legacy spellings; without it only the
+  deterministic class B can be defended.
+* Semantic renames (e.g. "Eingeladen" -> `Vorstellungsgespräch`) are decisions of the
+  owner and only happen through the explicit mapping table (class C).
+* Class B/C conversion assumes the target status exists in `Listen`; the migration does
+  not edit `Listen`.
+* Excel itself was not available: the plan, the classification and its tests must be
+  re-run in Microsoft Excel before use on real data.
 
 ## Commands
 
@@ -157,7 +268,7 @@ in an independent engine, but it is not Excel. Known differences, all found whil
    `?modCalendar.CalendarSelfTestReport()` (about a minute) - expected `PASS: 100023 checks`;
    `?modTestCore.TestCoreReport()` - `PASS: 123 checks`;
    `?modTestSheet.TestCalendarSheetReport()` - `PASS: 55 checks`;
-   `?modTestStatus.TestStatusReport()` - `PASS: 237 checks`.
+   `?modTestStatus.TestStatusReport()` - `PASS: 238 checks`.
 4. In an empty sheet type into A1 `07.12.2026` (or a real date) and in B1 `=JalaliText(A1)`.
    Expected `1405/09/16`, no `#NAME?`.
 5. Check further: A1 empty -> B1 empty; A1 `31.02.2026` -> `#VALUE!`;

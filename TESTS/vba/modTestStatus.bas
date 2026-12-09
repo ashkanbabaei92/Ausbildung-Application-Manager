@@ -190,6 +190,7 @@ Public Function TestStatusReport() As String
     Check SameList(modApplications.DefaultClosedStatuses(), modStatus.OfficialClosedStatuses()), _
           "DefaultClosedStatuses = OfficialClosedStatuses"
     Check modApplications.APP_DEFAULT_STATUS = "Beworben", "APP_DEFAULT_STATUS unchanged"
+    Check modApplications.APP_DEFAULT_STATUS = modStatus.STATUS_APPLIED, "APP_DEFAULT_STATUS = modStatus.STATUS_APPLIED"
     Check modApplications.IsClosedStatusIn("absage", modApplications.DefaultClosedStatuses()), "IsClosedStatusIn Absage"
     Check Not modApplications.IsClosedStatusIn("Beworben", modApplications.DefaultClosedStatuses()), "IsClosedStatusIn Beworben"
     Check Not modApplications.IsClosedStatusIn("Entwurf", modApplications.DefaultClosedStatuses()), "IsClosedStatusIn Entwurf"
@@ -329,4 +330,170 @@ Public Function TestStatusSheetReport() As String
           "prepared row has status Entwurf"
 
     TestStatusSheetReport = Report()
+End Function
+
+'-------------------------------------------------------------------------------
+' Custom statuses: behaviour with a user-edited sheet "Listen" (audit, step 3).
+' Documents the CURRENT behaviour; nothing here changes the program.  Needs the
+' sheets "Bewerbungen" and "Listen"; not in CALLS.txt (changes the workbook).
+'-------------------------------------------------------------------------------
+
+' Writes items into one list column of "Listen" (row 5 downwards) and clears the
+' rest of the column (50 rows).
+Private Sub FillList(ByVal wl As Worksheet, ByVal listCol As Long, ByVal items As Variant)
+    Dim r As Long, i As Long
+    For r = 5 To 54
+        wl.Cells(r, listCol).ClearContents
+    Next r
+    i = 0
+    For r = 5 To 5 + UBound(items)
+        wl.Cells(r, listCol).Value = items(i)
+        i = i + 1
+    Next r
+End Sub
+
+' Status text of the row with this ID.  A missing row gives a marker text (not a
+' runtime error) so that a failure is reported as a failed check.
+Private Function StatusInRow(ByVal ws As Worksheet, ByVal id As String) As String
+    Dim rowNumber As Long
+    rowNumber = modApplications.FindApplicationRow(ws, id)
+    If rowNumber = 0 Then
+        StatusInRow = "<row not found: " & id & ">"
+    Else
+        StatusInRow = modUtilities.CellText(ws.Cells(rowNumber, modApplications.APP_COL_STATUS).Value)
+    End If
+End Function
+
+Private Function DatedRecord(ByVal company As String, ByVal status As String) As Variant
+    Dim r As Variant
+    r = modApplications.NewRecord()
+    r(modApplications.APP_COL_COMPANY) = company
+    r(modApplications.APP_COL_PROFESSION) = "Beruf " & company
+    r(modApplications.APP_COL_APPDATE) = DateSerial(2026, 12, 7)
+    If Len(status) > 0 Then r(modApplications.APP_COL_STATUS) = status
+    DatedRecord = r
+End Function
+
+Public Function TestCustomStatusSheetReport() As String
+    Dim ws As Worksheet, wl As Worksheet
+    Dim rec As Variant
+    Dim id As String, id2 As String, msg As String
+    Dim rowNumber As Long
+    Dim withdrawn As String
+    m_Fails = "": m_Total = 0
+    withdrawn = "Zur" & ChrW(252) & "ckgezogen"
+    Set ws = modUtilities.GetSheet("Bewerbungen")
+    Set wl = modUtilities.GetSheet("Listen")
+    Check Not ws Is Nothing And Not wl Is Nothing, "sheets exist"
+
+    ' --- A. empty sheet "Listen": the official lists are the fallback -------------------
+    Check SameList(modApplications.GetStatuses(), Expected()), "empty Listen -> GetStatuses = official"
+    Check SameList(modApplications.GetClosedStatuses(), ExpectedClosed()), "empty Listen -> GetClosedStatuses = official"
+    Check modApplications.IsClosedStatus("Absage"), "empty Listen: Absage closed"
+    Check Not modApplications.IsClosedStatus("Entwurf"), "empty Listen: Entwurf not closed"
+
+    ' --- B. custom lists on the sheet are returned unchanged ------------------------------
+    FillList wl, 1, Array("Entwurf", "Beworben", "Wartelist", "Zusage", "Absage")
+    FillList wl, 2, Array("Zusage", "Absage")
+    Check SameList(modApplications.GetStatuses(), Array("Entwurf", "Beworben", "Wartelist", "Zusage", "Absage")), _
+          "custom status list returned as on the sheet"
+    Check SameList(modApplications.GetClosedStatuses(), Array("Zusage", "Absage")), "custom closed list returned"
+    ' IsClosedStatus / IsClosedStatusIn follow the SHEET, not modStatus
+    Check modApplications.IsClosedStatus("absage"), "sheet: absage closed (case-insensitive)"
+    Check Not modApplications.IsClosedStatus("Wartelist"), "sheet: custom status is open when not in closed list"
+    Check Not modApplications.IsClosedStatus(withdrawn), "sheet: official closed status missing from sheet closed list is NOT closed"
+    Check modStatus.IsOfficialClosedStatus(withdrawn), "modStatus still says Zurueckgezogen is closed (differs from sheet - documented)"
+    Check Not modApplications.IsClosedStatusIn("Wartelist", modApplications.GetClosedStatuses()), "IsClosedStatusIn custom open"
+    ' modStatus does not know custom statuses: neither official, open nor closed
+    Check Not modStatus.IsOfficialStatus("Wartelist"), "custom status is not official"
+    Check Not modStatus.IsOfficialOpenStatus("Wartelist"), "custom status is not official-open"
+    Check Not modStatus.IsOfficialClosedStatus("Wartelist"), "custom status is not official-closed"
+    Check modStatus.CanonicalStatus("Wartelist") = "", "CanonicalStatus of custom status is empty"
+    Check Not modStatus.IsDraftStatus("Wartelist") And Not modStatus.IsDecisionStatus("Wartelist"), "custom status is not draft/decision"
+
+    ' --- C. a custom status is accepted, stored in the sheet's spelling --------------------
+    Check modApplications.AddApplication(DatedRecord("Firma W", "wartelist"), id, msg), "add with custom status: " & msg
+    Check StatusInRow(ws, id) = "Wartelist", "custom status stored in the spelling of the sheet list"
+    Check modApplications.SetApplicationStatus(id, "WARTELIST", msg), "set custom status again: " & msg
+    Check StatusInRow(ws, id) = "Wartelist", "custom status canonical after SetApplicationStatus"
+    ' only statuses that are in the sheet list are accepted - even official ones
+    Check Not modApplications.SetApplicationStatus(id, withdrawn, msg), "official status missing from the sheet list is rejected"
+    Check InStr(msg, "nicht in der Liste") > 0, "message: " & msg
+    Check StatusInRow(ws, id) = "Wartelist", "rejected change leaves the status unchanged"
+    ' a custom status needs an application date (only Entwurf is exempt)
+    rec = modApplications.NewRecord()
+    rec(modApplications.APP_COL_COMPANY) = "Firma X"
+    rec(modApplications.APP_COL_PROFESSION) = "Beruf X"
+    rec(modApplications.APP_COL_STATUS) = "Wartelist"
+    Check Not modApplications.AddApplication(rec, id2, msg), "custom status without date rejected"
+    Check InStr(msg, "Bewerbungsdatum fehlt") > 0, "message: " & msg
+
+    ' --- D. closed list can be extended with a custom status --------------------------------
+    FillList wl, 2, Array("Zusage", "Absage", "Wartelist")
+    Check modApplications.IsClosedStatus("wartelist"), "custom status closed after it was added to the closed column"
+    Check Not modStatus.IsOfficialClosedStatus("Wartelist"), "modStatus unaffected by the sheet"
+
+    ' --- E. name-tied behaviour keeps working with a custom list -----------------------------
+    modUtilities.g_TodayOverride = DateSerial(2026, 12, 9)
+    rowNumber = modApplications.FindApplicationRow(ws, id)
+    Check modApplications.SetApplicationStatus(id, "Zusage", msg), "custom list: -> Zusage: " & msg
+    If rowNumber > 0 Then
+        Check CLng(ws.Cells(rowNumber, modApplications.APP_COL_RESPONSE).Value) = CLng(DateSerial(2026, 12, 9)), _
+              "custom list: Zusage still fills the response date"
+    Else
+        Check False, "custom list: row of the custom-status application not found"
+    End If
+    modUtilities.g_TodayOverride = 0
+
+    ' --- F. official statuses removed from the sheet list -------------------------------------
+    ' F1. Entwurf removed: a new application without status and date is rejected
+    FillList wl, 1, Array("Beworben", "Wartelist")
+    rec = modApplications.NewRecord()
+    rec(modApplications.APP_COL_COMPANY) = "Firma Y"
+    rec(modApplications.APP_COL_PROFESSION) = "Beruf Y"
+    id2 = ""
+    Check Not modApplications.AddApplication(rec, id2, msg), "Entwurf missing from list: add without status/date rejected"
+    Check InStr(msg, "Status ist nicht in der Liste: Entwurf") > 0, "message: " & msg
+    ' F2. ... but with a date the application gets Beworben (in the list) and is saved
+    Check modApplications.AddApplication(DatedRecord("Firma Z", ""), id2, msg), "Beworben in list: add with date ok: " & msg
+    Check StatusInRow(ws, id2) = "Beworben", "initial status Beworben"
+    ' F3. PrepareNewApplicationRow always writes Entwurf, even if the list lacks it
+    rowNumber = modApplications.PrepareNewApplicationRow()
+    Check modUtilities.CellText(ws.Cells(rowNumber, modApplications.APP_COL_STATUS).Value) = "Entwurf", _
+          "PrepareNewApplicationRow writes Entwurf regardless of the sheet list"
+
+    ' --- G. list is read up to the first blank cell ----------------------------------------------
+    FillList wl, 1, Array("Entwurf", "Beworben")
+    wl.Cells(8, 1).Value = "Nach der Luecke"
+    Check UBound(modApplications.GetStatuses()) = 1, "a blank cell ends the list: entries below are ignored"
+    Check Not modUtilities.InList("Nach der Luecke", modApplications.GetStatuses()), "entry after a gap is not a valid status"
+    wl.Cells(8, 1).ClearContents
+
+    ' --- H. legacy / misspelled value in an existing row ------------------------------------------
+    FillList wl, 1, Array("x")
+    wl.Cells(5, 1).ClearContents
+    FillList wl, 2, Array("x")
+    wl.Cells(5, 2).ClearContents
+    Check SameList(modApplications.GetStatuses(), Expected()), "lists cleared -> official again"
+    rowNumber = modApplications.PrepareNewApplicationRow()
+    id2 = modUtilities.CellText(ws.Cells(rowNumber, modApplications.APP_COL_ID).Value)
+    ws.Cells(rowNumber, modApplications.APP_COL_COMPANY).Value = "Firma Alt"
+    ws.Cells(rowNumber, modApplications.APP_COL_PROFESSION).Value = "Beruf Alt"
+    ws.Cells(rowNumber, modApplications.APP_COL_APPDATE).Value = CDbl(DateSerial(2026, 12, 7))
+    ws.Cells(rowNumber, modApplications.APP_COL_STATUS).Value = "Rueckfrage"       ' old spelling, not in the list
+    Check Not modApplications.IsClosedStatus("Rueckfrage"), "legacy status is not closed"
+    Check Not modStatus.IsOfficialStatus("Rueckfrage"), "legacy status is unknown to modStatus"
+    rec = modApplications.NewRecord()
+    rec(modApplications.APP_COL_NOTES) = "Notiz"
+    Check Not modApplications.UpdateApplication(id2, rec, msg), "editing a row with an unknown legacy status is rejected"
+    Check InStr(msg, "Status ist nicht in der Liste: Rueckfrage") > 0, "message: " & msg
+    Check StatusInRow(ws, id2) = "Rueckfrage", "legacy value is left untouched (never overwritten silently)"
+    Check modApplications.SetApplicationStatus(id2, StatusOfficialInquiry(), msg), "user can fix the status explicitly: " & msg
+    Check StatusInRow(ws, id2) = modStatus.StatusInquiry(), "status fixed to the official spelling"
+
+    TestCustomStatusSheetReport = Report()
+End Function
+
+Private Function StatusOfficialInquiry() As String
+    StatusOfficialInquiry = "R" & ChrW(252) & "ckfrage"
 End Function

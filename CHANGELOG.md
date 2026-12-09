@@ -1,5 +1,52 @@
 # Changelog
 
+## Phase 3b - Audit of `modStatus`, mutation test fixed, migration plan (2026-12-09)
+
+Base: `7902cee` (clean, identical to `origin/main`). Audit step; **no program code
+(`SRC/*.bas`, `VBA/*.bas`) was changed**, no data migration was implemented.
+
+### Findings
+- **The old mutation test was a false-confidence risk.** The report that showed
+  `replace('"Keine Antwort"', '"Keine Antwort"')` was not what the repository contains:
+  `7902cee` replaced it with `'"Keine  Antwort"'` (a double blank, so a real change). The
+  test did detect it, but (a) a whitespace-only change is a weak fault, (b) the test only
+  asserted `startswith("FAIL")`, so any runtime error of the harness would not have been
+  told apart from a detection, and (c) there was no control proving that the same loading
+  path PASSES for the unchanged source.
+- `APP_DEFAULT_STATUS`: a `Const` that refers to another module's constant does not compile
+  in LibreOffice Basic (tested 3 ways); `Function` stays. Details: README design decision 3.
+- Custom statuses: behaviour measured, four inconsistencies documented (README), none fixed.
+
+### Changed (tests and docs only)
+- `TESTS/test_status.py`: mutation tests rewritten.
+  - Mutations replace an official status by a visibly different wrong name:
+    `"Keine Antwort"` -> `"Keine Antwrt"`, `"Absage"` -> `"Absgae"`, `"Zur" & ChrW(252) &
+    "ckgezogen"` -> `"Zur" & "u" & "ckgezogen"` (3 parametrised tests).
+  - Each asserts that the target text occurs exactly once, that the text really changed, that
+    the result starts with `FAIL` **and names the broken status**.
+  - New control test: the unchanged `modStatus` loaded through the same path must `PASS`.
+  - New: 2 mutations of `modApplications` (closed check ignores the sheet; status list
+    ignores the sheet) must make the custom-status test `FAIL`; control for that path.
+  - New: `test_cross_module_const_is_not_possible_in_libreoffice_basic`.
+  - New: `test_custom_status_behaviour_with_edited_listen`.
+- `TESTS/vba/modTestStatus.bas`: `TestStatusReport` 237 -> 238 checks (`APP_DEFAULT_STATUS =
+  modStatus.STATUS_APPLIED`); new `TestCustomStatusSheetReport` (45 checks, needs the sheets
+  `Bewerbungen`/`Listen`, therefore not in `CALLS.txt`).
+- README: design decision 3 rewritten with the evidence; new sections "Custom statuses and the
+  sheet Listen" and "Plan: migration of old status values (NOT implemented)".
+
+### Proof of the mutation test (performed by hand, in place, then restored)
+`STATUS_NO_RESPONSE = "Keine Antwrt"` in `SRC/modStatus.bas` + rebuild: `TestStatusReport`
+-> `FAIL` with 18 failed checks, runner exit status 1. Original restored: SHA-256 of
+`SRC/modStatus.bas` and `VBA/modStatus.bas` identical to before, `PASS: 237 checks`.
+While developing the custom-status mutations one run returned an EMPTY result (runtime error
+in the test helper, not a failed check). That is not a detection; the helper was fixed
+(`StatusInRow` no longer raises) and the pytest assertion requires `FAIL`.
+
+### Not done (out of scope, as requested)
+Migration of Excel data, cell/sheet changes, CRUD rewrite, rollback system, renaming or
+removing statuses. Microsoft Excel: NOT tested (not available).
+
 ## Phase 3 - Central status module `modStatus` (2026-12-09)
 
 Base: `0caa4f3` (clean, identical to `origin/main`).
