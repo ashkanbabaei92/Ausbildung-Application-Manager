@@ -1,5 +1,37 @@
 # Changelog
 
+## Phase 4 - Read-only dry run of the status migration (2026-12-10)
+
+Base: `bcdec9c` (identical to `origin/main`). **Nothing is migrated and no data is changed.**
+The four inconsistencies documented in phase 3b were not touched.
+
+### Added
+- `SRC/modStatusMigration.bas` (+ generated `VBA/modStatusMigration.bas`): classifies every status cell of
+  `Bewerbungen` as Unchanged / Normalizable / Explicit Mapping / Custom / Unknown / Empty / Ambiguous /
+  Target Not In List and returns a report string (`StatusMigrationDryRunReport`). Writes nothing, creates no
+  sheet or file. Built-in mapping table `ApprovedStatusMap` is empty (no semantic mapping invented).
+  No fuzzy matching; formulas, numbers, errors are Unknown and never proposed.
+- `TESTS/vba/modTestStatusMigration.bas`: `TestStatusMigrationPureReport` (361 checks, in `CALLS.txt`) and
+  `TestStatusMigrationSheetReport` (184 checks, runs the real scan/report on a synthetic workbook, compares
+  the whole workbook before/after; not in `CALLS.txt` because it writes test data).
+- `TESTS/test_status_migration.py` (35 tests): static source checks (no write statement, scanner proven
+  non-vacuous, no cycle, no status literals, SRC=VBA, empty built-in table); UNO proof from Python that every
+  cell/formula/sheet is identical after two real dry runs; row-by-row result check; abort cases (no
+  `Bewerbungen`, no `Listen`, missing headers, empty list, invalid mapping); explicit-mapping support;
+  10 mutation tests + a control through the same loading path (a mutant that returns empty/errors does not count).
+- README section "Status migration dry run"; README manual test now lists the new report.
+
+### Findings while testing
+- Test-module compile problem in LibreOffice Basic: a parameter named `label` / a local named `base` made
+  the whole module silently uncompilable (every call returned `None`). Found by bisecting; renamed. An empty
+  result is treated as failure everywhere.
+- A custom list entry that differs from an official status only in case (`ABSAGE`) must not be skipped as
+  "official" - it is a collision and makes the value Ambiguous (fixed during development, covered by tests).
+
+### Not done (out of scope, as requested)
+Real migration, writing to the Status column, "Geändert am", backup, rollback, report sheet/file,
+CRUD changes. Microsoft Excel: NOT tested (not available).
+
 ## Phase 3b - Audit of `modStatus`, mutation test fixed, migration plan (2026-12-09)
 
 Base: `7902cee` (clean, identical to `origin/main`). Audit step; **no program code

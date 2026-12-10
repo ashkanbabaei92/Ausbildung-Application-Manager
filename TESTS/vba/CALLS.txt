@@ -1,3 +1,4 @@
 modTestCore.TestCoreReport
 modTestSheet.TestCalendarSheetReport
 modTestStatus.TestStatusReport
+modTestStatusMigration.TestStatusMigrationPureReport

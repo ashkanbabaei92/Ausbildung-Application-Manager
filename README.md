@@ -12,7 +12,8 @@ Excel VBA Bewerbungsmanagementsystem für Ausbildungsplätze in Deutschland
 
 Modules: `modCalendar` (Jalali/Gregorian library), `modCalendarSheet` (worksheet
 function `JalaliText`), `modUtilities`, `modStatus` (application statuses),
-`modValidation`, `modApplications`. Import all six `VBA/*.bas` files.
+`modValidation`, `modApplications`, `modStatusMigration` (read-only dry run of the status
+migration, phase 4). Import all seven `VBA/*.bas` files.
 
 ## Application statuses: `modStatus`
 
@@ -116,10 +117,66 @@ Inconsistencies found (documented, **not** fixed because a fix would change beha
    `SetApplicationStatus`. The stored value is never overwritten silently (verified).
 4. A blank cell inside column A/B ends the list; entries below the gap are ignored.
 
+## Status migration dry run: `modStatusMigration` (phase 4, READ-ONLY)
+
+**The real migration is NOT implemented.** `modStatusMigration` only *looks* at the status
+column of `Bewerbungen`, classifies every value and returns a report as a `String`. It writes
+no cell, formula, format or stamp (also not "Geändert am"), adds/removes/renames no row or
+sheet, creates no backup, file or report sheet and does not touch application settings
+(`BeginFastMode` is not used). `TESTS/test_status_migration.py` enforces this: a static scan
+of the source for write statements, and a before/after comparison of **every cell (value and
+formula) of every sheet**, the sheet names and the sheet count around the real dry run.
+
+Run it (Immediate window, or from a wrapper):
+
+```vba
+?modStatusMigration.StatusMigrationDryRunReport()
+```
+
+Layout facts taken from the code (not only from the plan): sheet `Bewerbungen` (`SH_APPLICATIONS`),
+header row 4, data from row 5 (`DATA_FIRST_ROW`), ID = column 1 (`A`), status = column 10 (`J`,
+`APP_COL_STATUS`); allowed statuses = sheet `Listen`, column A, from row 5, max. 50, first blank
+cell ends the list (`modUtilities.GetListValues`). A row is examined if it has an ID, a formula in
+the status cell or a non-blank status; completely blank rows are skipped.
+
+Classes (each examined row gets exactly one; the counts add up to `Total`):
+
+| Class | Rule | Proposal |
+|---|---|---|
+| Unchanged | exact (binary) official spelling | none |
+| Normalizable | the *normalised key* equals the key of **exactly one** official status and that status is in `Listen` column A | the official spelling |
+| Explicit Mapping | listed in a confirmed mapping table (`ApprovedStatusMap`, **empty** today; a table can be passed to `StatusMigrationDryRunReport` / `StatusMigrationScan`) and the target is in `Listen` column A | the mapped target |
+| Custom | entry of `Listen` column A that is not official (also when it equals the text only after normalisation) | none, kept |
+| Unknown | matches nothing; also every number, date, Boolean, error value, array and **formula** | none, kept, manual review |
+| Empty | no value, `""` or whitespace only; no default status is assigned | none, kept |
+| Ambiguous | more than one possible target (two official statuses with one key, an official **and** a custom status, two different custom statuses, a mapping table with two targets) | none, manual review |
+| Target Not In List | the unique target is not in `Listen` column A | none |
+
+Normalised key = whitespace collapsed (blank, tab, CR/LF, non-breaking blank and other Unicode blanks
+trimmed and merged into one blank) + umlauts folded (`ä ö ü ß` and the decomposed forms to `ae oe ue ss`) +
+lower case. **No similarity or prefix matching**: `Zusicherung`, `Ruckfrage`, `Absagen`, `KeineAntwort`,
+`Eingeladen` are Unknown. A custom list entry such as `ABSAGE` (same key as `Absage`, other spelling) makes
+`absage` Ambiguous, not convertible. Only the exact official spelling counts as "official" for the custom
+test, so such a colliding entry is a custom entry, not an invisible duplicate.
+
+Report: summary (`Total`, `Unchanged`, `Normalizable`, `Explicit Mapping`, `Custom`, `Unknown`, `Empty`,
+`Ambiguous`, `Target Not In List`, `Proposed Changes`, a consistency line, unknown values by kind) and one
+detail line per row `row | ID | "current" -> "proposed" | class | kind | reason` for all proposed changes,
+ambiguous, target-missing, unknown and empty rows, plus the distinct custom values with their frequency.
+Tabs and non-breaking blanks are shown as `[TAB]` / `[NBSP]`; the current value of a formula cell is the
+formula text. Missing sheet `Bewerbungen`/`Listen`, missing ID or status header, an empty status list or an
+invalid mapping table return a text beginning with `DRY RUN ABORTED:` and the reason (nothing is created).
+
+Design: pure classifier `ClassifyStatus` (+ `ClassifyStatusWith`, where the list of official spellings is a
+parameter so that the "two official statuses, one key" rule can be tested), worksheet reader
+`StatusMigrationScan`, report builder, entry point. It depends on `modStatus`, `modUtilities`,
+`modApplications` (column numbers, headers); nothing depends on it. The four inconsistencies documented in
+phase 3b are **not** changed.
+
 ## Plan: migration of old status values (NOT implemented)
 
-Status: **design only.** No cell was changed, no migration code exists. This section is the
-agreed starting point for the next phase.
+Status: **design; only step 3 (the read-only dry run, see above) exists.** No cell is changed by any
+code. This section is the agreed starting point for the next phase.
 
 ### Facts and what is missing
 
@@ -268,7 +325,8 @@ in an independent engine, but it is not Excel. Known differences, all found whil
    `?modCalendar.CalendarSelfTestReport()` (about a minute) - expected `PASS: 100023 checks`;
    `?modTestCore.TestCoreReport()` - `PASS: 123 checks`;
    `?modTestSheet.TestCalendarSheetReport()` - `PASS: 55 checks`;
-   `?modTestStatus.TestStatusReport()` - `PASS: 238 checks`.
+   `?modTestStatus.TestStatusReport()` - `PASS: 238 checks`;
+   `?modTestStatusMigration.TestStatusMigrationPureReport()` - `PASS: 361 checks`.
 4. In an empty sheet type into A1 `07.12.2026` (or a real date) and in B1 `=JalaliText(A1)`.
    Expected `1405/09/16`, no `#NAME?`.
 5. Check further: A1 empty -> B1 empty; A1 `31.02.2026` -> `#VALUE!`;
