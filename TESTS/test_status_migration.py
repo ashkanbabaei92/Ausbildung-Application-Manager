@@ -64,8 +64,14 @@ def code_lines(text):
 WRITE_PATTERNS = [
     (r"^\s*[\w\.\(\), \"&]+\.(Value|Value2|Formula|FormulaR1C1|Text|Name|NumberFormat|Interior|Font)\b[^=\n]*=(?!=)",
      "assignment to a cell/sheet property"),
-    (r"\.(ClearContents|Clear|ClearFormats|Delete|Insert|Copy|Cut|Paste|PasteSpecial|Sort|AutoFilter|Replace)\b",
+    (r"(?<!\bErr)\.(ClearContents|Clear|ClearFormats|Delete|Insert|Copy|Cut|Paste|PasteSpecial|Sort|Replace)\b",
      "range/sheet modifying method"),
+    # phase 5: AutoFilter as a METHOD (creates/removes a filter) is a write; reading .AutoFilter.FilterMode is not
+    (r"\.AutoFilter\b(?!\.FilterMode\b)", "AutoFilter method (changes a filter)"),
+    (r"\.(Protect|Unprotect|ShowAllData|ShowAutoFilter|AutoFilterMode|FilterMode|Locked|Hidden|"
+     r"ProtectContents|ProtectStructure|EntireRow)\b[^=\n]*(?<![<>])=(?!=)",
+     "assignment to a protection/filter/visibility property"),
+    (r"\.(Protect|Unprotect|ShowAllData)\b", "protection/filter changing method"),
     (r"\.Worksheets\.Add|\.Sheets\.Add|\bAdd\s+After|\bAdd\s+Before", "adds a sheet"),
     (r"\b(SaveAs|SaveCopyAs|Save|Close|Open|Kill|Name\s+\".*\"\s+As|MkDir|RmDir|FileCopy)\b", "file operation"),
     (r"\bOpen\s+.+\s+For\s+(Output|Append|Binary|Random)", "file write"),
@@ -128,6 +134,14 @@ class TestStaticMigrationSource:
             "modUtilities.BeginFastMode",
             "modApplications.SetApplicationStatus id, s, msg",
             "ws.Name = \"Report\"",
+            "ws.Rows(7).Hidden = True",
+            "ws.Cells(r, 10).Locked = False",
+            "ws.AutoFilterMode = False",
+            "ws.Range(\"A4:U12\").AutoFilter 10, \"x\"",
+            "ws.Protect",
+            "ws.Unprotect",
+            "ws.ShowAllData",
+            "ThisWorkbook.Protect , True",
             "Open p For Output As #1",
         ]
         for line in bad:
@@ -140,6 +154,13 @@ class TestStaticMigrationSource:
             "cur = CStr(wsApp.Cells(r, 10).Formula)",
             "' ws.Cells(r, 10).Value = x   (a comment)",
             "msg = \"does .Value = x or SaveAs\"",
+            "Err.Clear",
+            "v = ws.Rows(r).Hidden",
+            "v = ws.Cells(r, 10).Locked",
+            "v = ws.AutoFilterMode",
+            "v = tbl.AutoFilter.FilterMode",
+            "v = ThisWorkbook.ProtectStructure",
+            "If ws.Rows(r).Hidden = True Then n = n + 1",
         ]
         for line in good:
             assert not write_findings(line), (line, write_findings(line))
@@ -151,7 +172,10 @@ class TestStaticMigrationSource:
         code = re.sub(r'"(?:[^"]|"")*"', '""', code)
         props = set(re.findall(r"\.(\w+)", code))
         # properties/methods used on non-module objects
-        allowed = {"Cells", "Value", "Formula", "HasFormula", "Name"}
+        # phase 5 adds the read-only inspection properties
+        allowed = {"Cells", "Value", "Formula", "HasFormula", "Name", "Range", "Clear", "Number", "Rows", "Hidden", "Locked",
+                   "AutoFilterMode", "FilterMode", "ProtectContents", "ProtectStructure", "ListObjects",
+                   "Count", "ShowAutoFilter", "AutoFilter"}
         modules = {"modStatus", "modUtilities", "modApplications", "modStatusMigration"}
         used_on_objects = set()
         for m in re.finditer(r"(\b\w+)\s*(?:\([^()]*\))?\.(\w+)", code):

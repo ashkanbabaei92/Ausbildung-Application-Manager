@@ -34,6 +34,14 @@ Option Explicit
 ' converted.  A formula is only reported.  The original value is never modified
 ' (all comparisons work on copies).
 '
+' PHASE 5 (still read-only): PREFLIGHT.  Before/while classifying, the dry run also INSPECTS (never
+' changes) the state of the sheet and reports it: AutoFilter / filter applied / table filter,
+' hidden rows (they are still read and classified), worksheet protection, workbook structure
+' protection, Locked state of the status cells, the three row ranges (expected / actual data /
+' really read) and the row counts.  A property that the host application does not support is
+' reported as "Unknown" - it is never guessed.  Data outside the expected range or a row-count
+' mismatch ABORTS the dry run (a partial classification must not look complete).
+'
 ' Dependencies: modStatus (official list), modUtilities (sheets, lists, CellText),
 ' modApplications (column numbers, headers).  No module depends on this one.
 '===============================================================================
@@ -68,6 +76,47 @@ Public Const MIG_F_REASON As Long = 6         ' String: why
 Public Const MIG_F_CONVERTIBLE As Long = 7    ' Boolean: a conversion is proposed
 Public Const MIG_F_KIND As Long = 8           ' String: one of the MIG_KIND_* values
 Public Const MIG_F_COUNT As Long = 8
+
+' Preflight states (Strings so that reports and tests read naturally)
+Public Const PF_YES As String = "Yes"
+Public Const PF_NO As String = "No"
+Public Const PF_UNKNOWN As String = "Unknown"
+Public Const PF_NA As String = "Not applicable"
+Public Const PF_LOCK_ALL As String = "All Locked"
+Public Const PF_LOCK_NONE As String = "All Unlocked"
+Public Const PF_LOCK_MIXED As String = "Mixed"
+Public Const PF_CAUSE_NONE As String = "None"
+Public Const PF_CAUSE_MANUAL As String = "Manual"
+Public Const PF_CAUSE_FILTER As String = "Filter and/or manual"
+Public Const PF_CAUSE_UNKNOWN As String = "Unknown"
+
+' Fields of the preflight record (Variant array 1..PF_COUNT, see NewPreflight)
+Public Const PF_AUTOFILTER As Long = 1        ' worksheet AutoFilter present (state)
+Public Const PF_FILTER_MODE As Long = 2       ' worksheet FilterMode: a filter is applied (state)
+Public Const PF_TABLE_FILTER As Long = 3      ' filter of Excel tables on the sheet (state, or Not applicable)
+Public Const PF_FILTER_APPLIED As Long = 4    ' sheet filter and table filter combined (state)
+Public Const PF_SHEET_PROT As Long = 5        ' worksheet protected (state)
+Public Const PF_WB_PROT As Long = 6           ' workbook structure protected (state)
+Public Const PF_LOCKED As Long = 7            ' Locked state of the status cells read (PF_LOCK_* / Unknown / n/a)
+Public Const PF_HIDDEN As Long = 8            ' Long: hidden rows inside the range read
+Public Const PF_HIDDEN_UNREADABLE As Long = 9 ' Long: rows whose Hidden property could not be read
+Public Const PF_HIDDEN_CAUSE As Long = 10     ' PF_CAUSE_*
+Public Const PF_EXP_FIRST As Long = 11        ' expected range (capacity): first row
+Public Const PF_EXP_LAST As Long = 12         ' expected range: last row
+Public Const PF_ACT_LAST As Long = 13         ' actual last row holding any ID/status cell (0 = none)
+Public Const PF_READ_FIRST As Long = 14       ' range really read: first row
+Public Const PF_READ_LAST As Long = 15        ' range really read: last row (< first = nothing read)
+Public Const PF_ROWS_READ As Long = 16
+Public Const PF_ROWS_CLASSIFIED As Long = 17
+Public Const PF_ROWS_SKIPPED As Long = 18     ' blank rows between data rows (no ID, no status)
+Public Const PF_ID_NO_STATUS As Long = 19
+Public Const PF_STATUS_NO_ID As Long = 20
+Public Const PF_OUT_OF_RANGE As Long = 21     ' rows with ID/status beyond the expected range
+Public Const PF_OOR_FIRST As Long = 22
+Public Const PF_OOR_LAST As Long = 23
+Public Const PF_INDEP_COUNT As Long = 24      ' rows with ID/status counted independently, cell by cell
+Public Const PF_READ_ERROR As Long = 25       ' text if a range could not be read
+Public Const PF_COUNT As Long = 25
 
 '-------------------------------------------------------------------------------
 ' Mapping table
@@ -496,15 +545,495 @@ Private Function IsBlankValue(ByVal v As Variant) As Boolean
     End If
 End Function
 
+'-------------------------------------------------------------------------------
+' Preflight (PHASE 5, READ-ONLY): pure helpers
+'-------------------------------------------------------------------------------
+
+' A new preflight record: every state Unknown, every count 0.
+Public Function NewPreflight() As Variant
+    Dim pf() As Variant
+    Dim i As Long
+    ReDim pf(1 To PF_COUNT)
+    For i = 1 To PF_COUNT
+        pf(i) = 0
+    Next i
+    pf(PF_AUTOFILTER) = PF_UNKNOWN
+    pf(PF_FILTER_MODE) = PF_UNKNOWN
+    pf(PF_TABLE_FILTER) = PF_UNKNOWN
+    pf(PF_FILTER_APPLIED) = PF_UNKNOWN
+    pf(PF_SHEET_PROT) = PF_UNKNOWN
+    pf(PF_WB_PROT) = PF_UNKNOWN
+    pf(PF_LOCKED) = PF_UNKNOWN
+    pf(PF_HIDDEN_CAUSE) = PF_CAUSE_UNKNOWN
+    pf(PF_READ_ERROR) = ""
+    NewPreflight = pf
+End Function
+
+' True -> Yes, False -> No, anything else (Null, Empty, error, text) -> Unknown.
+Public Function StateFromBoolean(ByVal v As Variant) As String
+    StateFromBoolean = PF_UNKNOWN
+    If IsArray(v) Then Exit Function
+    If IsError(v) Then Exit Function
+    If IsNull(v) Or IsEmpty(v) Then Exit Function
+    If VarType(v) <> vbBoolean Then Exit Function
+    If v Then
+        StateFromBoolean = PF_YES
+    Else
+        StateFromBoolean = PF_NO
+    End If
+End Function
+
+' Sheet filter and table filter combined.  A filter that IS applied wins over an Unknown
+' (the answer is Yes whatever the unknown part is); Unknown wins over No; Not applicable counts as No.
+Public Function CombineFilterApplied(ByVal sheetState As String, ByVal tableState As String) As String
+    If StrComp(sheetState, PF_YES, vbBinaryCompare) = 0 Or StrComp(tableState, PF_YES, vbBinaryCompare) = 0 Then
+        CombineFilterApplied = PF_YES
+    ElseIf StrComp(sheetState, PF_NO, vbBinaryCompare) = 0 And _
+           (StrComp(tableState, PF_NO, vbBinaryCompare) = 0 Or StrComp(tableState, PF_NA, vbBinaryCompare) = 0) Then
+        CombineFilterApplied = PF_NO
+    Else
+        CombineFilterApplied = PF_UNKNOWN
+    End If
+End Function
+
+' Why rows are hidden.  Never guessed: a filter that may be active gives "Filter and/or manual";
+' when the filter state is unknown the cause is Unknown.
+Public Function HiddenRowsCause(ByVal hiddenCount As Long, ByVal unreadableCount As Long, _
+                                ByVal filterApplied As String) As String
+    If hiddenCount <= 0 Then
+        If unreadableCount > 0 Then
+            HiddenRowsCause = PF_CAUSE_UNKNOWN
+        Else
+            HiddenRowsCause = PF_CAUSE_NONE
+        End If
+    ElseIf StrComp(filterApplied, PF_YES, vbBinaryCompare) = 0 Then
+        HiddenRowsCause = PF_CAUSE_FILTER
+    ElseIf StrComp(filterApplied, PF_NO, vbBinaryCompare) = 0 Then
+        HiddenRowsCause = PF_CAUSE_MANUAL
+    Else
+        HiddenRowsCause = PF_CAUSE_UNKNOWN
+    End If
+End Function
+
+' Locked state of a group of cells from the counts of locked / unlocked / unreadable cells.
+' Mixed is never reduced to a Boolean.
+Public Function LockedStateFromCounts(ByVal nLocked As Long, ByVal nUnlocked As Long, _
+                                      ByVal nUnknown As Long) As String
+    If nLocked > 0 And nUnlocked > 0 Then
+        LockedStateFromCounts = PF_LOCK_MIXED
+    ElseIf nUnknown > 0 Then
+        LockedStateFromCounts = PF_UNKNOWN
+    ElseIf nLocked > 0 Then
+        LockedStateFromCounts = PF_LOCK_ALL
+    ElseIf nUnlocked > 0 Then
+        LockedStateFromCounts = PF_LOCK_NONE
+    Else
+        LockedStateFromCounts = PF_NA
+    End If
+End Function
+
+'-------------------------------------------------------------------------------
+' Preflight (PHASE 5, READ-ONLY): inspection of the worksheet
+'-------------------------------------------------------------------------------
+
+' ShowAutoFilter of a table; Empty if the host cannot tell.
+Private Function TableShowFilter(ByVal tbl As Object) As Variant
+    Dim v As Variant
+    v = Empty
+    On Error Resume Next
+    v = tbl.ShowAutoFilter
+    If Err.Number <> 0 Then
+        Err.Clear
+        v = Empty
+    End If
+    On Error GoTo 0
+    TableShowFilter = v
+End Function
+
+' AutoFilter.FilterMode of a table; Empty if the host cannot tell.
+Private Function TableFilterMode(ByVal tbl As Object) As Variant
+    Dim v As Variant
+    v = Empty
+    On Error Resume Next
+    v = tbl.AutoFilter.FilterMode
+    If Err.Number <> 0 Then
+        Err.Clear
+        v = Empty
+    End If
+    On Error GoTo 0
+    TableFilterMode = v
+End Function
+
+' Filter state of the Excel tables (ListObjects) of the sheet: Yes / No / Unknown /
+' Not applicable (no table).  A host without ListObjects gives Unknown.
+Private Function ReadTableFilterState(ByVal ws As Worksheet) As String
+    Dim n As Long, i As Long
+    Dim tbl As Object
+    Dim shown As String, applied As String
+    Dim anyYes As Boolean, anyUnknown As Boolean
+    n = -1
+    On Error Resume Next
+    n = ws.ListObjects.Count
+    If Err.Number <> 0 Then
+        Err.Clear
+        n = -1
+    End If
+    On Error GoTo 0
+    If n < 0 Then
+        ReadTableFilterState = PF_UNKNOWN
+        Exit Function
+    End If
+    If n = 0 Then
+        ReadTableFilterState = PF_NA
+        Exit Function
+    End If
+    For i = 1 To n
+        Set tbl = Nothing
+        On Error Resume Next
+        Set tbl = ws.ListObjects(i)
+        If Err.Number <> 0 Then
+            Err.Clear
+            Set tbl = Nothing
+        End If
+        On Error GoTo 0
+        If tbl Is Nothing Then
+            anyUnknown = True
+        Else
+            shown = StateFromBoolean(TableShowFilter(tbl))
+            If StrComp(shown, PF_NO, vbBinaryCompare) <> 0 Then
+                applied = StateFromBoolean(TableFilterMode(tbl))
+                If StrComp(applied, PF_YES, vbBinaryCompare) = 0 Then
+                    anyYes = True
+                ElseIf StrComp(applied, PF_UNKNOWN, vbBinaryCompare) = 0 Then
+                    anyUnknown = True
+                End If
+            End If
+        End If
+    Next i
+    If anyYes Then
+        ReadTableFilterState = PF_YES
+    ElseIf anyUnknown Then
+        ReadTableFilterState = PF_UNKNOWN
+    Else
+        ReadTableFilterState = PF_NO
+    End If
+End Function
+
+' Reads (never sets) AutoFilter, filter mode, protection and workbook structure protection.
+Private Sub ReadSheetStates(ByVal ws As Worksheet, ByRef pf As Variant)
+    Dim v As Variant
+    v = Empty
+    On Error Resume Next
+    v = ws.AutoFilterMode
+    If Err.Number <> 0 Then
+        Err.Clear
+        v = Empty
+    End If
+    On Error GoTo 0
+    pf(PF_AUTOFILTER) = StateFromBoolean(v)
+
+    v = Empty
+    On Error Resume Next
+    v = ws.FilterMode
+    If Err.Number <> 0 Then
+        Err.Clear
+        v = Empty
+    End If
+    On Error GoTo 0
+    pf(PF_FILTER_MODE) = StateFromBoolean(v)
+
+    pf(PF_TABLE_FILTER) = ReadTableFilterState(ws)
+    pf(PF_FILTER_APPLIED) = CombineFilterApplied(CStr(pf(PF_FILTER_MODE)), CStr(pf(PF_TABLE_FILTER)))
+
+    v = Empty
+    On Error Resume Next
+    v = ws.ProtectContents
+    If Err.Number <> 0 Then
+        Err.Clear
+        v = Empty
+    End If
+    On Error GoTo 0
+    pf(PF_SHEET_PROT) = StateFromBoolean(v)
+
+    v = Empty
+    On Error Resume Next
+    v = ThisWorkbook.ProtectStructure
+    If Err.Number <> 0 Then
+        Err.Clear
+        v = Empty
+    End If
+    On Error GoTo 0
+    pf(PF_WB_PROT) = StateFromBoolean(v)
+End Sub
+
+' Number of hidden rows in firstRow..lastRow (hidden by hand OR by a filter: both are counted).
+' unreadable = rows whose Hidden property could not be read.  Hidden rows are still READ by the scan.
+Private Function ReadHiddenRows(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long, _
+                                ByRef unreadable As Long) As Long
+    Dim r As Long, n As Long
+    Dim v As Variant
+    unreadable = 0
+    For r = firstRow To lastRow
+        v = Empty
+        On Error Resume Next
+        v = ws.Rows(r).Hidden
+        If Err.Number <> 0 Then
+            Err.Clear
+            v = Empty
+        End If
+        On Error GoTo 0
+        If IsEmpty(v) Or IsNull(v) Then
+            unreadable = unreadable + 1
+        ElseIf VarType(v) = vbBoolean Then
+            If v Then n = n + 1
+        Else
+            unreadable = unreadable + 1
+        End If
+    Next r
+    ReadHiddenRows = n
+End Function
+
+' Locked state of the status cells of firstRow..lastRow, counted cell by cell.
+Private Function ReadStatusLock(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long) As String
+    Dim r As Long
+    Dim nLocked As Long, nUnlocked As Long, nUnknown As Long
+    Dim v As Variant
+    For r = firstRow To lastRow
+        v = Empty
+        On Error Resume Next
+        v = ws.Cells(r, modApplications.APP_COL_STATUS).Locked
+        If Err.Number <> 0 Then
+            Err.Clear
+            v = Empty
+        End If
+        On Error GoTo 0
+        Select Case StateFromBoolean(v)
+            Case PF_YES: nLocked = nLocked + 1
+            Case PF_NO: nUnlocked = nUnlocked + 1
+            Case Else: nUnknown = nUnknown + 1
+        End Select
+    Next r
+    ReadStatusLock = LockedStateFromCounts(nLocked, nUnlocked, nUnknown)
+End Function
+
+' Values of one column of firstRow..lastRow as a 1-based 1-D array (Empty if there are no rows).
+' ok = False when the range could not be read (error text in problem).
+Private Function ReadColumnValues(ByVal ws As Worksheet, ByVal col As Long, ByVal firstRow As Long, _
+                                  ByVal lastRow As Long, ByRef ok As Boolean, ByRef problem As String) As Variant
+    Dim v As Variant
+    Dim out() As Variant
+    Dim i As Long, n As Long
+    ok = True
+    problem = ""
+    ReadColumnValues = Empty
+    If lastRow < firstRow Then Exit Function
+    On Error Resume Next
+    v = ws.Range(ws.Cells(firstRow, col), ws.Cells(lastRow, col)).Value
+    If Err.Number <> 0 Then
+        problem = "the range of column " & modUtilities.ColLetter(col) & ", rows " & firstRow & "-" & lastRow & _
+                  " could not be read (error " & Err.Number & ")"
+        Err.Clear
+        On Error GoTo 0
+        ok = False
+        Exit Function
+    End If
+    On Error GoTo 0
+    n = lastRow - firstRow + 1
+    ReDim out(1 To n)
+    If IsArray(v) Then
+        For i = 1 To n
+            out(i) = v(i, 1)
+        Next i
+    Else
+        out(1) = v
+    End If
+    ReadColumnValues = out
+End Function
+
+' The three row ranges: expected (capacity), actual (last row holding data in the ID or status
+' column) and the range that is really read.  rowCap = 0 means the production capacity
+' (DATA_MAX_ROWS); a smaller value is a TEST SEAM only (it never changes production behaviour).
+Private Sub MigrationRowRange(ByVal ws As Worksheet, ByRef pf As Variant, ByVal rowCap As Long)
+    Dim firstRow As Long, cap As Long, actLast As Long, r As Long
+    firstRow = modUtilities.DATA_FIRST_ROW
+    cap = modUtilities.DATA_MAX_ROWS
+    If rowCap > 0 Then cap = rowCap
+    actLast = modUtilities.LastUsedRow(ws, modApplications.APP_COL_ID)
+    r = modUtilities.LastUsedRow(ws, modApplications.APP_COL_STATUS)
+    If r > actLast Then actLast = r
+    If actLast < modUtilities.DATA_FIRST_ROW Then actLast = 0
+    pf(PF_EXP_FIRST) = firstRow
+    pf(PF_EXP_LAST) = firstRow + cap - 1
+    pf(PF_ACT_LAST) = actLast
+    pf(PF_READ_FIRST) = firstRow
+    If actLast > pf(PF_EXP_LAST) Then
+        pf(PF_READ_LAST) = pf(PF_EXP_LAST)
+    Else
+        pf(PF_READ_LAST) = actLast
+    End If
+End Sub
+
+' Rows beyond the expected range (expLast+1..actLast) that hold an ID or a status value.
+' They are NOT read by the scan; they are counted so that the dry run can refuse to look complete.
+Private Function CountBelowRange(ByVal ws As Worksheet, ByVal expLast As Long, ByVal actLast As Long, _
+                                 ByRef firstFound As Long, ByRef lastFound As Long, _
+                                 ByRef problem As String) As Long
+    Dim ids As Variant, sts As Variant
+    Dim ok As Boolean
+    Dim i As Long, n As Long
+    firstFound = 0
+    lastFound = 0
+    problem = ""
+    If actLast <= expLast Then Exit Function
+    ids = ReadColumnValues(ws, modApplications.APP_COL_ID, expLast + 1, actLast, ok, problem)
+    If Not ok Then Exit Function
+    sts = ReadColumnValues(ws, modApplications.APP_COL_STATUS, expLast + 1, actLast, ok, problem)
+    If Not ok Then Exit Function
+    For i = 1 To actLast - expLast
+        If Len(modUtilities.CellText(ids(i))) > 0 Or Not IsBlankValue(sts(i)) Then
+            n = n + 1
+            If firstFound = 0 Then firstFound = expLast + i
+            lastFound = expLast + i
+        End If
+    Next i
+    CountBelowRange = n
+End Function
+
+' Rows with an ID, a formula in the status cell or a non-blank status, counted cell by cell
+' (an access path that is independent of the block read used by the scan).
+Private Function CountKeyRowsOnSheet(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long) As Long
+    Dim r As Long, n As Long
+    Dim hasKey As Boolean
+    For r = firstRow To lastRow
+        hasKey = (Len(modUtilities.CellText(ws.Cells(r, modApplications.APP_COL_ID).Value)) > 0)
+        If Not hasKey Then hasKey = Not IsBlankValue(ws.Cells(r, modApplications.APP_COL_STATUS).Value)
+        If Not hasKey Then hasKey = (ws.Cells(r, modApplications.APP_COL_STATUS).HasFormula = True)
+        If hasKey Then n = n + 1
+    Next r
+    CountKeyRowsOnSheet = n
+End Function
+
+' A text if the preflight forbids to continue (the report must not look complete), else "".
+Public Function PreflightAbortReason(ByVal pf As Variant) As String
+    PreflightAbortReason = ""
+    If Len(CStr(pf(PF_READ_ERROR))) > 0 Then
+        PreflightAbortReason = CStr(pf(PF_READ_ERROR))
+    ElseIf CLng(pf(PF_OUT_OF_RANGE)) > 0 Then
+        PreflightAbortReason = pf(PF_OUT_OF_RANGE) & " row(s) with an ID or a status lie outside the expected range (rows " & _
+            pf(PF_OOR_FIRST) & "-" & pf(PF_OOR_LAST) & ", expected rows " & pf(PF_EXP_FIRST) & "-" & pf(PF_EXP_LAST) & _
+            "); a dry run that ignores them would look complete although it is not"
+    ElseIf CLng(pf(PF_ROWS_READ)) <> CLng(pf(PF_ROWS_CLASSIFIED)) + CLng(pf(PF_ROWS_SKIPPED)) Then
+        PreflightAbortReason = "row count mismatch: rows read " & pf(PF_ROWS_READ) & " <> classified " & _
+            pf(PF_ROWS_CLASSIFIED) & " + blank rows skipped " & pf(PF_ROWS_SKIPPED)
+    ElseIf CLng(pf(PF_INDEP_COUNT)) <> CLng(pf(PF_ROWS_CLASSIFIED)) Then
+        PreflightAbortReason = "row count mismatch: the independent cell-by-cell count finds " & pf(PF_INDEP_COUNT) & _
+            " row(s) with an ID or status, the scan classified " & pf(PF_ROWS_CLASSIFIED)
+    End If
+End Function
+
+' The warnings of the preflight, one per line ("  - text"); "" if there is none.
+Public Function PreflightWarnings(ByVal pf As Variant) As String
+    Dim s As String
+    If StrComp(CStr(pf(PF_FILTER_APPLIED)), PF_YES, vbBinaryCompare) = 0 Then
+        s = s & "  - a filter is applied; rows hidden by it are still read and classified" & vbLf
+    ElseIf StrComp(CStr(pf(PF_FILTER_APPLIED)), PF_UNKNOWN, vbBinaryCompare) = 0 Then
+        s = s & "  - whether a filter is applied could not be determined in this environment (Unknown)" & vbLf
+    End If
+    If StrComp(CStr(pf(PF_TABLE_FILTER)), PF_UNKNOWN, vbBinaryCompare) = 0 Then
+        s = s & "  - the filter state of Excel tables could not be determined in this environment (Unknown)" & vbLf
+    End If
+    If CLng(pf(PF_HIDDEN)) > 0 Then
+        s = s & "  - " & pf(PF_HIDDEN) & " hidden row(s) in the range read (cause: " & pf(PF_HIDDEN_CAUSE) & "); they were read" & vbLf
+    End If
+    If CLng(pf(PF_HIDDEN_UNREADABLE)) > 0 Then
+        s = s & "  - the Hidden property of " & pf(PF_HIDDEN_UNREADABLE) & " row(s) could not be read" & vbLf
+    End If
+    If StrComp(CStr(pf(PF_SHEET_PROT)), PF_YES, vbBinaryCompare) = 0 Then
+        s = s & "  - the worksheet is protected; a later migration must handle the protection" & vbLf
+    ElseIf StrComp(CStr(pf(PF_SHEET_PROT)), PF_UNKNOWN, vbBinaryCompare) = 0 Then
+        s = s & "  - the worksheet protection could not be determined (Unknown)" & vbLf
+    End If
+    If StrComp(CStr(pf(PF_WB_PROT)), PF_YES, vbBinaryCompare) = 0 Then
+        s = s & "  - the workbook structure is protected" & vbLf
+    ElseIf StrComp(CStr(pf(PF_WB_PROT)), PF_UNKNOWN, vbBinaryCompare) = 0 Then
+        s = s & "  - the workbook structure protection could not be determined (Unknown)" & vbLf
+    End If
+    Select Case CStr(pf(PF_LOCKED))
+        Case PF_LOCK_ALL
+            s = s & "  - all status cells are locked" & vbLf
+        Case PF_LOCK_MIXED
+            s = s & "  - the status cells are partly locked and partly unlocked (Mixed)" & vbLf
+        Case PF_UNKNOWN
+            s = s & "  - the Locked state of the status cells could not be determined (Unknown)" & vbLf
+    End Select
+    If CLng(pf(PF_ID_NO_STATUS)) > 0 Then
+        s = s & "  - " & pf(PF_ID_NO_STATUS) & " row(s) have an ID but no status" & vbLf
+    End If
+    If CLng(pf(PF_STATUS_NO_ID)) > 0 Then
+        s = s & "  - " & pf(PF_STATUS_NO_ID) & " row(s) have a status but no ID" & vbLf
+    End If
+    PreflightWarnings = s
+End Function
+
+Private Function PfLine(ByVal caption As String, ByVal value As String) As String
+    PfLine = "  " & caption & Space$(30 - Len(caption)) & ": " & value & vbLf
+End Function
+
+Private Function RangeText(ByVal firstRow As Long, ByVal lastRow As Long) As String
+    If lastRow < firstRow Then
+        RangeText = "(none)"
+    Else
+        RangeText = "rows " & firstRow & "-" & lastRow
+    End If
+End Function
+
+' The warnings as a report section ("none" if there is no warning).
+Public Function PreflightWarningsSection(ByVal pf As Variant) As String
+    Dim w As String
+    w = PreflightWarnings(pf)
+    If Len(w) = 0 Then
+        PreflightWarningsSection = vbLf & "PREFLIGHT WARNINGS (0)" & vbLf & "  none" & vbLf
+    Else
+        PreflightWarningsSection = vbLf & "PREFLIGHT WARNINGS" & vbLf & w
+    End If
+End Function
+
+' The preflight as a report section.
+Public Function PreflightReportSection(ByVal pf As Variant) As String
+    Dim s As String
+    s = vbLf & "PREFLIGHT (read-only inspection; Unknown = the host application cannot tell)" & vbLf
+    s = s & PfLine("Worksheet AutoFilter", CStr(pf(PF_AUTOFILTER)))
+    s = s & PfLine("Filter applied (sheet)", CStr(pf(PF_FILTER_MODE)))
+    s = s & PfLine("Filter applied (table)", CStr(pf(PF_TABLE_FILTER)))
+    s = s & PfLine("Filter applied", CStr(pf(PF_FILTER_APPLIED)))
+    s = s & PfLine("Hidden rows", pf(PF_HIDDEN) & " (cause: " & pf(PF_HIDDEN_CAUSE) & ")")
+    s = s & PfLine("Worksheet protected", CStr(pf(PF_SHEET_PROT)))
+    s = s & PfLine("Workbook structure protected", CStr(pf(PF_WB_PROT)))
+    s = s & PfLine("Status cells locked", CStr(pf(PF_LOCKED)))
+    s = s & PfLine("Expected row range", RangeText(pf(PF_EXP_FIRST), pf(PF_EXP_LAST)))
+    s = s & PfLine("Last row with data", IIf(CLng(pf(PF_ACT_LAST)) = 0, "(none)", "row " & pf(PF_ACT_LAST)))
+    s = s & PfLine("Range read", RangeText(pf(PF_READ_FIRST), pf(PF_READ_LAST)))
+    s = s & PfLine("Rows read", CStr(pf(PF_ROWS_READ)))
+    s = s & PfLine("Rows classified", CStr(pf(PF_ROWS_CLASSIFIED)))
+    s = s & PfLine("Blank rows skipped", CStr(pf(PF_ROWS_SKIPPED)))
+    s = s & PfLine("ID without status", CStr(pf(PF_ID_NO_STATUS)))
+    s = s & PfLine("Status without ID", CStr(pf(PF_STATUS_NO_ID)))
+    s = s & PfLine("Rows outside expected range", CStr(pf(PF_OUT_OF_RANGE)))
+    PreflightReportSection = s & PreflightWarningsSection(pf)
+End Function
+
 ' Reads the sheets and classifies every examined row.  NOTHING IS WRITTEN.
 '   res        result array (1..rows, 1..MIG_F_COUNT) or Empty when no row was examined
 '   errorText  filled when the function returns False (res stays Empty)
 '   scope      short description of what was examined
 '   explicitMap mapping table (Empty = none)
+'   pf         preflight record (see NewPreflight; filled as far as the scan got)
+'   rowCap     TEST SEAM (0 = production capacity DATA_MAX_ROWS, see MigrationRowRange)
 ' A row is examined if it has an ID, a formula in the status cell or a non-blank
-' status; completely blank rows between data rows are skipped.
-Public Function StatusMigrationScan(ByRef res As Variant, ByRef errorText As String, _
-                                    ByRef scope As String, ByVal explicitMap As Variant) As Boolean
+' status; completely blank rows between data rows are skipped.  Hidden and filtered rows are read.
+Public Function StatusMigrationScanEx(ByRef res As Variant, ByRef errorText As String, _
+                                      ByRef scope As String, ByVal explicitMap As Variant, _
+                                      ByRef pf As Variant, Optional ByVal rowCap As Long = 0) As Boolean
     Dim wsApp As Worksheet
     Dim wsList As Worksheet
     Dim lst As Variant
@@ -515,16 +1044,20 @@ Public Function StatusMigrationScan(ByRef res As Variant, ByRef errorText As Str
     Dim problem As String
     Dim lastRow As Long, firstRow As Long, r As Long, i As Long, n As Long, k As Long
     Dim nOfficial As Long, nCustom As Long
+    Dim nIdNoStatus As Long, nStatusNoId As Long, nOor As Long
+    Dim oorFirst As Long, oorLast As Long, unreadable As Long
     Dim item As Variant
     Dim v As Variant
     Dim idText As String
     Dim cur As String
     Dim cls As String, proposed As String, reason As String, kind As String
+    Dim ok As Boolean
 
-    StatusMigrationScan = False
+    StatusMigrationScanEx = False
     res = Empty
     errorText = ""
     scope = ""
+    pf = NewPreflight()
 
     Set wsApp = modUtilities.GetSheet(modUtilities.SH_APPLICATIONS)
     If wsApp Is Nothing Then
@@ -560,13 +1093,46 @@ Public Function StatusMigrationScan(ByRef res As Variant, ByRef errorText As Str
         End If
     Next item
 
-    firstRow = modUtilities.DATA_FIRST_ROW
-    lastRow = modUtilities.LastDataRow(wsApp)
-    r = modUtilities.LastUsedRow(wsApp, modApplications.APP_COL_STATUS)
-    If r > lastRow Then lastRow = r
-    If lastRow >= firstRow Then
-        vals = modUtilities.ReadRows(wsApp, firstRow, lastRow, modApplications.APP_COL_STATUS)
+    ' --- preflight: states and ranges (nothing is changed) ---
+    ReadSheetStates wsApp, pf
+    MigrationRowRange wsApp, pf, rowCap
+    firstRow = CLng(pf(PF_READ_FIRST))
+    lastRow = CLng(pf(PF_READ_LAST))
+    nOor = CountBelowRange(wsApp, CLng(pf(PF_EXP_LAST)), CLng(pf(PF_ACT_LAST)), oorFirst, oorLast, problem)
+    If Len(problem) > 0 Then
+        pf(PF_READ_ERROR) = problem
+        errorText = problem
+        Exit Function
     End If
+    pf(PF_OUT_OF_RANGE) = nOor
+    pf(PF_OOR_FIRST) = oorFirst
+    pf(PF_OOR_LAST) = oorLast
+
+    If lastRow >= firstRow Then
+        ok = True
+        On Error Resume Next
+        vals = modUtilities.ReadRows(wsApp, firstRow, lastRow, modApplications.APP_COL_STATUS)
+        If Err.Number <> 0 Then
+            problem = "the data range rows " & firstRow & "-" & lastRow & " could not be read (error " & Err.Number & ")"
+            Err.Clear
+            ok = False
+        End If
+        On Error GoTo 0
+        If Not ok Or Not IsArray(vals) Then
+            If ok Then problem = "the data range rows " & firstRow & "-" & lastRow & " returned no values"
+            pf(PF_READ_ERROR) = problem
+            errorText = problem
+            Exit Function
+        End If
+        pf(PF_ROWS_READ) = lastRow - firstRow + 1
+        pf(PF_HIDDEN) = ReadHiddenRows(wsApp, firstRow, lastRow, unreadable)
+        pf(PF_HIDDEN_UNREADABLE) = unreadable
+        pf(PF_LOCKED) = ReadStatusLock(wsApp, firstRow, lastRow)
+        pf(PF_INDEP_COUNT) = CountKeyRowsOnSheet(wsApp, firstRow, lastRow)
+    Else
+        pf(PF_LOCKED) = PF_NA
+    End If
+    pf(PF_HIDDEN_CAUSE) = HiddenRowsCause(CLng(pf(PF_HIDDEN)), CLng(pf(PF_HIDDEN_UNREADABLE)), CStr(pf(PF_FILTER_APPLIED)))
 
     If IsArray(vals) Then
         ReDim fml(1 To UBound(vals, 1))
@@ -579,9 +1145,17 @@ Public Function StatusMigrationScan(ByRef res As Variant, ByRef errorText As Str
                 fml(i) = (wsApp.Cells(firstRow + i - 1, modApplications.APP_COL_STATUS).HasFormula = True)
             End If
             take(i) = (Len(idText) > 0) Or fml(i) Or Not IsBlankValue(v)
-            If take(i) Then n = n + 1
+            If take(i) Then
+                n = n + 1
+                If Len(idText) > 0 And Not fml(i) And IsBlankValue(v) Then nIdNoStatus = nIdNoStatus + 1
+                If Len(idText) = 0 Then nStatusNoId = nStatusNoId + 1
+            End If
         Next i
     End If
+    pf(PF_ROWS_CLASSIFIED) = n
+    pf(PF_ROWS_SKIPPED) = CLng(pf(PF_ROWS_READ)) - n
+    pf(PF_ID_NO_STATUS) = nIdNoStatus
+    pf(PF_STATUS_NO_ID) = nStatusNoId
 
     If n > 0 Then
         ReDim out(1 To n, 1 To MIG_F_COUNT)
@@ -617,14 +1191,28 @@ Public Function StatusMigrationScan(ByRef res As Variant, ByRef errorText As Str
         res = out
     End If
 
-    scope = "Sheet """ & modUtilities.SH_APPLICATIONS & """: " & n & " row(s) examined (rows " & firstRow & "-" & _
-            lastRow & "), status column " & modUtilities.ColLetter(modApplications.APP_COL_STATUS) & _
+    scope = "Sheet """ & modUtilities.SH_APPLICATIONS & """: " & n & " row(s) examined (" & _
+            RangeText(firstRow, lastRow) & " read), status column " & modUtilities.ColLetter(modApplications.APP_COL_STATUS) & _
             " (" & modApplications.APP_COL_STATUS & ")." & vbLf & _
             "Status list: sheet """ & modUtilities.SH_LISTS & """ column " & _
             modUtilities.ColLetter(modUtilities.LIST_COL_STATUS) & ": " & (nOfficial + nCustom) & _
             " entries (" & nOfficial & " official, " & nCustom & " custom)." & vbLf & _
             "Explicit mapping entries: " & StatusMapEntryCount(explicitMap) & "."
-    StatusMigrationScan = True
+
+    problem = PreflightAbortReason(pf)
+    If Len(problem) > 0 Then
+        res = Empty
+        errorText = problem
+        Exit Function
+    End If
+    StatusMigrationScanEx = True
+End Function
+
+' Same as StatusMigrationScanEx without the preflight record (kept for the phase 4 callers).
+Public Function StatusMigrationScan(ByRef res As Variant, ByRef errorText As String, _
+                                    ByRef scope As String, ByVal explicitMap As Variant) As Boolean
+    Dim pf As Variant
+    StatusMigrationScan = StatusMigrationScanEx(res, errorText, scope, explicitMap, pf)
 End Function
 
 ' Number of rows in a result array of StatusMigrationScan (0 for Empty).
@@ -724,7 +1312,7 @@ Private Function CustomSection(ByVal res As Variant) As String
     CustomSection = vbLf & "CUSTOM STATUSES - kept as they are (" & total & " row(s), " & n & " distinct value(s))" & vbLf & body
 End Function
 
-Private Function BuildReport(ByVal res As Variant, ByVal scope As String) As String
+Private Function BuildReport(ByVal res As Variant, ByVal scope As String, ByVal pf As Variant) As String
     Dim total As Long, sumClasses As Long, proposedCount As Long
     Dim nUnch As Long, nNorm As Long, nExp As Long, nCus As Long, nUnk As Long
     Dim nEmp As Long, nAmb As Long, nMiss As Long
@@ -779,6 +1367,8 @@ Private Function BuildReport(ByVal res As Variant, ByVal scope As String) As Str
     s = s & "  Unknown by kind     : text " & nTxt & ", number " & nNum & ", formula " & nForm & ", error " & nErr & _
             ", Boolean " & nBool & ", date " & nDate & ", other " & nOth & vbLf
 
+    s = s & PreflightReportSection(pf)
+
     If total > 0 Then
         s = s & DetailSection(res, MIG_NORMALIZABLE, "PROPOSED CHANGES - normalisation")
         s = s & DetailSection(res, MIG_EXPLICIT, "PROPOSED CHANGES - explicit mapping")
@@ -802,6 +1392,7 @@ End Function
 ' return a text that starts with "DRY RUN ABORTED".  The workbook is never modified.
 Public Function StatusMigrationDryRunReport(Optional ByVal explicitMap As Variant) As String
     Dim res As Variant
+    Dim pf As Variant
     Dim errText As String, scope As String
     Dim mapping As Variant
     If IsMissing(explicitMap) Then
@@ -809,9 +1400,12 @@ Public Function StatusMigrationDryRunReport(Optional ByVal explicitMap As Varian
     Else
         mapping = explicitMap
     End If
-    If Not StatusMigrationScan(res, errText, scope, mapping) Then
+    If Not StatusMigrationScanEx(res, errText, scope, mapping, pf) Then
         StatusMigrationDryRunReport = "DRY RUN ABORTED: " & errText & vbLf & "Nothing was changed."
+        If CLng(pf(PF_EXP_FIRST)) > 0 Then
+            StatusMigrationDryRunReport = StatusMigrationDryRunReport & vbLf & PreflightReportSection(pf)
+        End If
         Exit Function
     End If
-    StatusMigrationDryRunReport = BuildReport(res, scope)
+    StatusMigrationDryRunReport = BuildReport(res, scope, pf)
 End Function
