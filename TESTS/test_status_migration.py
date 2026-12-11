@@ -273,7 +273,7 @@ class TestMigrationInLibreOffice:
 
 @lo_only
 class TestPreflightInLibreOffice:
-    """Phase 5: the VBA preflight tests (pure checks and 20 worksheet scenarios incl. S5)."""
+    """Phase 5: the VBA preflight tests (pure checks and 17 worksheet scenarios incl. S5)."""
 
     def test_preflight_pure_checks(self, mig_sess):
         result = str(mig_sess.call("modTestStatusMigration", "TestStatusMigrationPreflightPureReport"))

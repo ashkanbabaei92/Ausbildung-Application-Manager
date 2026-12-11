@@ -21,6 +21,9 @@ Checks (per file unless noted):
   E010 duplicate Public procedure name across modules (cross-file; ambiguous
        unqualified calls)
   E011 reference to modX.Name where modX has no such Public procedure/variable/constant (cross-file)
+  E012 module-level declaration (Dim/Private/Public/Global variable, Const, Type, Enum, Declare, Event,
+       Option, Implements) placed AFTER the first Sub/Function/Property: Excel refuses to compile
+       ("Only comments may appear after End Sub, End Function, or End Property")
   W001 line longer than 160 characters (readability)
   W002 'On Error Resume Next' without a later 'On Error GoTo 0'/'Exit' in proc
   W003 tab characters in code
@@ -46,6 +49,11 @@ PROC_RE = re.compile(
 END_PROC_RE = re.compile(r"^\s*End\s+(Sub|Function|Property)\b", re.IGNORECASE)
 # module-level Public/Global variable or constant:  Public [Const] name
 DECL_RE = re.compile(r"^\s*(Public|Global)\s+(?:Const\s+)?(\w+)", re.IGNORECASE)
+# statements that are only legal in the declarations section (before the first procedure)
+MODULE_DECL_RE = re.compile(
+    r"^\s*(?:(?:Public|Private|Global|Friend)\s+)?(?:Dim|Const|Type|Enum|Declare|Event|WithEvents)\b"
+    r"|^\s*(?:Public|Private|Global)\s+\w+"
+    r"|^\s*(?:Option|Implements)\s+\w", re.IGNORECASE)
 QUALIFIED_CALL_RE = re.compile(r"\b(mod[A-Z]\w+)\.(\w+)")
 
 
@@ -153,10 +161,17 @@ def lint_text(text: str, filename: str, is_generated: bool,
     proc_lines_start = 0
     resume_next_line = 0
     resume_reset = False
+    seen_proc = False
     for start, stmt in join_continuations(raw_lines):
         code = code_only(stmt).strip()
         if not code:
             continue
+        # E012: a module-level declaration after the first procedure does not compile in Excel
+        if seen_proc and cur_proc is None and not PROC_RE.match(code) and MODULE_DECL_RE.match(code):
+            issues.append(Issue("ERROR", "E012", filename, start,
+                                "module-level declaration after the first procedure: %s" % code[:60]))
+        if PROC_RE.match(code) and not re.match(r"^\s*exit\s", code, re.IGNORECASE):
+            seen_proc = True
         # declarations at module level like 'Declare Function' do not open blocks
         if re.match(r"^(public\s+|private\s+)?declare\s", code, re.IGNORECASE):
             continue

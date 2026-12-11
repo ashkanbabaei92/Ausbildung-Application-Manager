@@ -19,6 +19,7 @@ Private m_Total As Long
 Private m_Prop As String
 Private m_Reason As String
 Private m_Kind As String
+Private m_Scen As Long
 
 Private m_ExpCls(1 To 80) As String
 Private m_ExpProp(1 To 80) As String
@@ -587,13 +588,11 @@ End Function
 ' PHASE 5: preflight tests
 '   TestStatusMigrationPreflightPureReport   pure checks (no worksheets; listed in CALLS.txt)
 '   TestStatusMigrationPreflightSheetReport  real dry runs on the sheets "Bewerbungen"/"Listen"
-'                                            (20 scenarios + the combined scenario S5); the
+'                                            (17 scenarios, the last is the combined scenario S5); the
 '                                            state of the workbook is restored at the end.
 ' LibreOffice cannot tell FilterMode / ListObjects (Unknown); expectations that depend on the
 ' host are computed from a probe of the host, never assumed.
 '===============================================================================
-
-Private m_Scen As Long
 
 Private Function ReportScen() As String
     If Len(m_Fails) = 0 Then

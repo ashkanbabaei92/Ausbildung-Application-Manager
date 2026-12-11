@@ -12,10 +12,14 @@ Still read-only: no migration, no cell/protection/filter/visibility change, no b
   actual / read row ranges, independent cell-by-cell row count. Data outside the expected range or a row-count
   mismatch ABORTS the dry run; an empty workbook does not.
 - Tests: VBA preflight pure report (84 checks, in `CALLS.txt`) and sheet report (212 checks, 17 scenarios incl. S5);
-  Python/UNO snapshot tests independent of the VBA report; `P5_MUTATIONS` (19 mutants, each run on a temporary copy,
+  Python/UNO snapshot tests independent of the VBA report; `P5_MUTATIONS` (20 mutants, each run on a temporary copy,
   with a control run before and after).
 
 ### Fixed
+- `TESTS/vba/modTestStatusMigration.bas`: `Private m_Scen As Long` was declared after the first procedure. LibreOffice
+  accepts this, Microsoft Excel does not compile it. Moved to the declarations section.
+- `TOOLS/lint_vba.py`: new error E012 (module-level declaration after the first Sub/Function/Property) with tests in
+  `TESTS/test_tools.py` (negative, positive and whole-repository scans of SRC, VBA and TESTS/vba).
 - The pure test "rows read <> size of the range" was masked by the earlier read = classified + skipped check, so the
   mutant that disabled the range-size check survived. The test now builds a record where only that check can fire.
 

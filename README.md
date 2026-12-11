@@ -353,3 +353,51 @@ in an independent engine, but it is not Excel. Known differences, all found whil
    region: results must be identical (the function is locale independent).
 7. Add an application with `modApplications.AddApplication` (needs sheets `Bewerbungen`,
    `Listen`) and check the Persian date column.
+
+
+### Phase 5 preflight: manual Excel checklist (scratch workbook only, never your real file)
+
+Status: **NOT yet verified in real Microsoft Excel.** LibreOffice cannot answer `FilterMode` / `ListObjects`
+(error 423 -> `Unknown`); Excel can. Work on a copy, e.g. `Preflight_Test.xlsm`.
+
+A. Compile
+1. New workbook, Alt+F11, File > Import File: all `VBA/*.bas`; then build the tests
+   `python3 TOOLS/build_vba.py --src TESTS/vba --out /tmp/t` and import `/tmp/t/*.bas`.
+2. Debug > Compile VBAProject. Expected: no message. (Earlier a module-level `Private m_Scen` after the first
+   procedure would have failed here with "Only comments may appear after End Sub..."; `lint_vba.py` now reports
+   it as E012.) Send me the message + line if anything appears.
+3. Immediate window: `?modTestStatusMigration.TestStatusMigrationPreflightPureReport()` -> `PASS: 84 checks`.
+
+B. Build the test data (sheets `Bewerbungen`, `Listen`)
+4. Run `?modTestStatusMigration.TestStatusMigrationPreflightSheetReport()` once on the scratch workbook
+   (expected `PASS: 212 checks, 17 scenarios`; values that were `Unknown` in LibreOffice may be real in Excel -
+   a FAIL that only concerns Unknown vs Yes/No is a test-expectation question, report it, do not edit anything).
+   It restores the workbook state itself. Afterwards make sure both sheets still contain a few rows
+   (header row 4 as in the application, 10 official statuses on `Listen`).
+
+C. Manual states - for each, run the dry run and look at the preflight block of the report
+   (Immediate window: `?modStatusMigration.StatusMigrationDryRunReport()`; the report contains the preflight block).
+   Before each run, note: sheet count/names, a few cell values/formulas, hidden rows, filter, protection.
+5. Baseline: no filter, no protection -> filters "No", protection "No", Locked state as formatted.
+6. AutoFilter on (Data > Filter) but nothing filtered -> AutoFilter = Yes, applied filter (FilterMode) = No.
+7. Filter the Status column so some rows disappear -> FilterMode = Yes, hidden rows counted, **those rows are
+   still read and classified**; the cause is reported as filter-or-manual, never guessed as manual.
+8. Remove the filter; hide 2 rows by hand (right-click > Hide) -> hidden rows = 2, cause Manual/Unknown, no filter.
+9. ListObject: select the data, Insert > Table, filter one table column -> "Filter applied (table)" = Yes.
+   Then without a table filter -> No (not Unknown).
+10. Sheet protection: Review > Protect Sheet (no password) -> worksheet protected = Yes. Unprotect afterwards.
+11. Locked state of the Status column (Format Cells > Protection): all Locked -> "All Locked"; unlock all Status
+    cells -> "All Unlocked"; unlock only some -> "Mixed".
+12. Workbook structure: Review > Protect Workbook (Structure) -> structure protected = Yes. Unprotect afterwards.
+13. Abort: type any value into a cell far below the expected range (e.g. row 5000 of column B) -> the dry run
+    must ABORT with a message about data outside the expected range; remove the value afterwards.
+
+D. Before/after comparison (do this for steps 5-12)
+14. Before the run: note sheet names/count; `?ThisWorkbook.Worksheets.Count`; checksum of the data, e.g. in a
+    spare sheet `=SUMPRODUCT(LEN(Bewerbungen!A1:U200))`; hidden-row list; filter on/off; protection and Locked
+    state; `?ThisWorkbook.Saved` (True right after saving).
+15. Run the dry run. After it: the same values must be identical, no new sheet, rows still hidden / still
+    filtered (the dry run must not clear the filter or unhide rows), protection unchanged, Status cells still
+    Locked/Unlocked as before, no value in `Status` or `Geaendert am` changed, and `ThisWorkbook.Saved` still True
+    (the dry run must not make the file dirty).
+16. Report each step as pass/fail with the text of the preflight block.

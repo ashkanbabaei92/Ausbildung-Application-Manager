@@ -126,6 +126,72 @@ class TestLint(unittest.TestCase):
             self.assertTrue({"E009", "E002"} & {i.code for i in issues})
 
 
+class TestModuleLevelDeclarationOrder(unittest.TestCase):
+    """Excel refuses to compile a module-level declaration placed after the first procedure
+    (LibreOffice accepts it, so only a static check can catch it)."""
+
+    def codes(self, text):
+        issues, _ = lint_vba.lint_text(text, "modX.bas", False, False)
+        return [i.code for i in issues]
+
+    def test_module_level_after_procedure_is_error(self):
+        bad = HDR + "Private m_A As Long\n\nPublic Sub A()\nEnd Sub\n\nPrivate m_B As Long\n"
+        self.assertIn("E012", self.codes(bad))
+
+    def test_each_declaration_kind_is_detected(self):
+        for decl in ("Private m_B As Long", "Public m_B As String", "Dim m_B As Long",
+                     "Private Const K As Long = 1", "Public Const K As Long = 1",
+                     "Private Type T", "Private Enum E", "Global m_B As Long",
+                     "Private Declare Function F Lib \"x\" () As Long"):
+            body = HDR + "Public Sub A()\nEnd Sub\n" + decl + "\n"
+            self.assertIn("E012", self.codes(body), decl)
+
+    def test_declarations_before_procedures_are_fine(self):
+        good = (HDR + "Private m_A As Long\nPrivate Const K As Long = 1\nPublic m_B As String\n"
+                "Private m_Arr(1 To 3) As String\n\nPublic Sub A()\n    Dim x As Long\n"
+                "    Const Y As Long = 2\n    x = Y\nEnd Sub\n\nPublic Function B() As Long\n"
+                "    Dim z As Long\n    B = z\nEnd Function\n")
+        self.assertNotIn("E012", self.codes(good))
+        self.assertEqual(self.codes(good), [])
+
+    def test_declarations_inside_procedures_are_not_flagged(self):
+        good = HDR + "Public Sub A()\n    Dim x As Long\n    Static n As Long\n    Const C As Long = 1\nEnd Sub\n"
+        self.assertNotIn("E012", self.codes(good))
+
+    def test_the_real_pre_fix_module_is_flagged(self):
+        """Regression: the phase-5 test module once declared m_Scen after the first procedure."""
+        text = HDR + ("Private m_Fails As String\n\nPrivate Function Report() As String\n"
+                      "    Report = m_Fails\nEnd Function\n\n"
+                      "'=== PHASE 5 ===\nPrivate m_Scen As Long\n\nPrivate Function ReportScen() As String\n"
+                      "    ReportScen = CStr(m_Scen)\nEnd Function\n")
+        flagged = [i for i in lint_vba.lint_text(text, "modX.bas", False, False)[0] if i.code == "E012"]
+        self.assertEqual(len(flagged), 1)
+        self.assertIn("m_Scen", flagged[0].msg)
+
+    def test_scan_covers_every_module_and_is_not_vacuous(self):
+        """SRC, VBA and TESTS/vba: no module-level declaration after a procedure; and the scan really
+        reads files that contain procedures (a scan of nothing proves nothing)."""
+        total_procs = 0
+        files = 0
+        for sub in ("SRC", "VBA", os.path.join("TESTS", "vba")):
+            d = os.path.join(ROOT, sub)
+            for fn in sorted(os.listdir(d)):
+                if not fn.endswith(".bas"):
+                    continue
+                with open(os.path.join(d, fn), encoding="utf-8", newline="") as fh:
+                    issues, info = lint_vba.lint_text(fh.read(), fn, sub == "VBA", False)
+                files += 1
+                total_procs += len(info["procs"])
+                self.assertEqual([str(i) for i in issues if i.code == "E012"], [], "%s/%s" % (sub, fn))
+        self.assertGreaterEqual(files, 18)
+        self.assertGreater(total_procs, 100)
+
+    def test_cli_lints_the_test_modules_directory(self):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "TOOLS", "lint_vba.py"),
+                            "--dir", os.path.join(ROOT, "TESTS", "vba")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class TestRepository(unittest.TestCase):
     def test_vba_output_is_current_and_clean(self):
         """VBA/ must equal a fresh build of SRC/ and lint without errors."""
