@@ -314,6 +314,17 @@ in an independent engine, but it is not Excel. Known differences, all found whil
    was not checked.
 6. The VBA editor of Excel (compile errors, `Option Explicit`, name clashes) was not run.
    Lint and build checks are static approximations only.
+7. **Phase 5 preflight (measured, not assumed).** In LibreOffice `Worksheet.FilterMode` and
+   `Worksheet.ListObjects` raise run-time error 423; `AutoFilterMode`, `ProtectContents`,
+   `Workbook.ProtectStructure`, `Rows(n).Hidden` and `Range.Locked` work. The preflight therefore
+   reports *Filter applied (sheet)* and *Filter applied (table)* as **Unknown** in LibreOffice (never
+   `No`), and the cause of hidden rows as **Unknown** instead of guessing manual vs. filter. The tests
+   accept `Unknown` exactly where the host cannot tell, and expect `Yes`/`No`/`Manual`/`Filter and/or
+   manual` where it can. The Excel-only values are tested through the pure seam
+   `ApplyFilterStates` / `ApplyProtectionStates` (they receive what Excel would return), **not** through
+   a real Excel `FilterMode` / `ListObjects` / table-filter call. Still untested in real Excel: Table
+   (ListObject) filters, `FilterMode` with a real filter, and whether Excel returns exactly these
+   values for hidden rows set by a filter.
 
 ## Manual test in Excel (please run once)
 
@@ -327,6 +338,10 @@ in an independent engine, but it is not Excel. Known differences, all found whil
    `?modTestSheet.TestCalendarSheetReport()` - `PASS: 55 checks`;
    `?modTestStatus.TestStatusReport()` - `PASS: 238 checks`;
    `?modTestStatusMigration.TestStatusMigrationPureReport()` - `PASS: 361 checks`.
+   `?modTestStatusMigration.TestStatusMigrationPreflightPureReport()` - `PASS: 84 checks`.
+   (`TestStatusMigrationPreflightSheetReport` writes test data into `Bewerbungen`/`Listen`: run it only in a
+   scratch workbook; expected `PASS: 212 checks, 17 scenarios`, with `Unknown` replaced by real values where
+   Excel can tell.)
 4. In an empty sheet type into A1 `07.12.2026` (or a real date) and in B1 `=JalaliText(A1)`.
    Expected `1405/09/16`, no `#NAME?`.
 5. Check further: A1 empty -> B1 empty; A1 `31.02.2026` -> `#VALUE!`;

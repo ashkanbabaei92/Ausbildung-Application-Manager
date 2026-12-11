@@ -1,5 +1,28 @@
 # Changelog
 
+## Phase 5 - Read-only preflight of the status dry run (2026-12-11, branch `phase5-preflight`)
+
+Still read-only: no migration, no cell/protection/filter/visibility change, no backup, rollback or stamp.
+`ApprovedStatusMap` is still empty; the four phase 3b inconsistencies were not touched.
+
+### Added
+- `modStatusMigration`: preflight record (`NewPreflight`, `StatusMigrationScanEx`) - AutoFilter vs. applied filter vs.
+  table filter (separate states, `Unknown` when the host cannot tell), hidden rows (still read; cause never guessed),
+  worksheet and workbook-structure protection, Locked state (All Locked / All Unlocked / Mixed / Unknown), expected /
+  actual / read row ranges, independent cell-by-cell row count. Data outside the expected range or a row-count
+  mismatch ABORTS the dry run; an empty workbook does not.
+- Tests: VBA preflight pure report (84 checks, in `CALLS.txt`) and sheet report (212 checks, 17 scenarios incl. S5);
+  Python/UNO snapshot tests independent of the VBA report; `P5_MUTATIONS` (19 mutants, each run on a temporary copy,
+  with a control run before and after).
+
+### Fixed
+- The pure test "rows read <> size of the range" was masked by the earlier read = classified + skipped check, so the
+  mutant that disabled the range-size check survived. The test now builds a record where only that check can fire.
+
+### Known limits
+- LibreOffice raises error 423 for `FilterMode` and `ListObjects` -> filter states are `Unknown` there (see README
+  "Testing limits", item 7). Not verified in real Microsoft Excel.
+
 ## Phase 4 - Read-only dry run of the status migration (2026-12-10)
 
 Base: `bcdec9c` (identical to `origin/main`). **Nothing is migrated and no data is changed.**
