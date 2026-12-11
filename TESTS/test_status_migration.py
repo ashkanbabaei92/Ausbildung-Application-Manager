@@ -471,6 +471,176 @@ End Function
         s.close()
 
 
+# --------------------- phase 5: independent snapshot of workbook STATE via UNO ---------------------
+
+SETUP_FILTER_PROBE = '''Option Explicit
+Public Function ApplyFilter() As String
+    ThisWorkbook.Worksheets("Bewerbungen").Range("A4:U12").AutoFilter 10, "Absage"
+    ApplyFilter = "ok"
+End Function
+Public Function ScanWithCap() As String
+    Dim res As Variant, pf As Variant, e As String, sc As String
+    If modStatusMigration.StatusMigrationScanEx(res, e, sc, Empty, pf, 10) Then
+        ScanWithCap = "OK"
+    Else
+        ScanWithCap = "ABORT:" & e
+    End If
+End Function
+'''
+
+
+def state_snapshot(doc, rows=60):
+    """Independent snapshot (Python/UNO, not the VBA report): sheet names/count, values, formulas,
+    row visibility + filtered flag, Locked of the first 21 columns of the data rows, worksheet
+    protection, workbook structure protection and the document's modified flag.
+
+    COVERAGE LIMIT: the worksheet AutoFilter *button/range* itself is not readable through the
+    UNO API of an anonymous database range; the filter is therefore covered through its effect
+    (row IsVisible / IsFiltered)."""
+    snap = {"count": doc.Sheets.Count, "names": list(doc.Sheets.ElementNames),
+            "modified": doc.isModified(), "doc_protected": doc.isProtected(), "sheets": {}}
+    for name in doc.Sheets.ElementNames:
+        sh = doc.Sheets.getByName(name)
+        rng = sh.getCellRangeByPosition(0, 0, 25, rows)
+        rows_state = [(sh.Rows.getByIndex(i).IsVisible, sh.Rows.getByIndex(i).IsFiltered)
+                      for i in range(rows + 1)]
+        locked = [sh.getCellByPosition(c, r).CellProtection.IsLocked
+                  for r in range(4, rows) for c in range(0, 21)]
+        snap["sheets"][name] = {"data": rng.getDataArray(), "formulas": rng.getFormulaArray(),
+                                "rows": rows_state, "locked": locked,
+                                "protected": sh.isProtected()}
+    return snap
+
+
+def _filled_session():
+    s = new_session(extra_sources={"modProbeSnap": SETUP_FILTER_PROBE})
+    ws = s.doc.Sheets.getByName("Bewerbungen")
+    wl = s.doc.Sheets.getByName("Listen")
+    ws.getCellByPosition(0, 3).setString("ID")
+    ws.getCellByPosition(9, 3).setString("Status")
+    for i, t in enumerate(OFFICIAL + ["Wartelist"]):
+        wl.getCellByPosition(0, 4 + i).setString(t)
+    statuses = ["Absage", "Beworben", "Absage", "Zusage", "Absage", "Entwurf", "beworben", "Absage"]
+    for i, st in enumerate(statuses):
+        ws.getCellByPosition(0, 4 + i).setString("B-%04d" % (i + 1))
+        ws.getCellByPosition(9, 4 + i).setString(st)
+    return s, ws
+
+
+@lo_only
+def test_s5_combined_state_unchanged_and_report_matches_independent_facts():
+    """S5 from Python: statuses + AutoFilter with an applied filter + one manually hidden row + one
+    unlocked status cell + protected worksheet + protected workbook structure.  The independent
+    facts (hidden rows, locked cells, protection) are read from Python/UNO and compared with the
+    report; the state before and after the dry run must be identical."""
+    s, ws = _filled_session()
+    try:
+        s.call("modProbeSnap", "ApplyFilter")
+        ws.Rows.getByIndex(8).IsVisible = False                  # sheet row 9: manual (Absage, was visible)
+        ws.getCellByPosition(9, 6).CellProtection = _unlocked(ws.getCellByPosition(9, 6).CellProtection)
+        ws.protect("")
+        s.doc.protect("")
+        s.doc.setModified(False)
+        before = state_snapshot(s.doc)
+        # independent facts from Python
+        hidden = [i + 1 for i in range(4, 12) if not ws.Rows.getByIndex(i).IsVisible]
+        assert len(hidden) == 5, hidden                           # 4 filtered + 1 manual
+        locked = [ws.getCellByPosition(9, r).CellProtection.IsLocked for r in range(4, 12)]
+        assert locked.count(False) == 1 and locked.count(True) == 7
+        assert ws.isProtected() and s.doc.isProtected()
+        rep1 = report_of(s)
+        rep2 = report_of(s)
+        after = state_snapshot(s.doc)
+        assert before == after, "workbook state changed by the dry run"
+        assert not s.doc.isModified()
+        assert rep1 == rep2
+        assert not rep1.startswith("DRY RUN ABORTED"), rep1
+
+        def line(caption):
+            m = re.search(r"\n  %s\s*:\s*(.+)" % re.escape(caption), rep1)
+            assert m, caption
+            return m.group(1).strip()
+        assert line("Hidden rows").startswith("5 ")
+        assert line("Status cells locked") == "Mixed"
+        assert line("Worksheet protected") == "Yes"
+        assert line("Workbook structure protected") == "Yes"
+        assert line("Rows read") == "8" and line("Rows classified") == "8"
+        assert line("Blank rows skipped") == "0"
+        assert line("Expected row range") == "rows 5-3004"
+        assert line("Range read") == "rows 5-12"
+        assert line("Total") .startswith("8")
+        assert "Consistency         : OK" in rep1
+        assert "5 hidden row(s)" in rep1
+    finally:
+        s.close()
+
+
+def _unlocked(cp):
+    cp.IsLocked = False
+    return cp
+
+
+@lo_only
+def test_preflight_state_unchanged_for_each_individual_state():
+    """Each state alone (and the aborting case) leaves the independent snapshot unchanged."""
+    cases = ["plain", "filter", "manual_hidden", "sheet_protected", "structure_protected",
+             "mixed_locked", "all_unlocked", "empty"]
+    for case in cases:
+        s, ws = _filled_session()
+        try:
+            if case == "filter":
+                s.call("modProbeSnap", "ApplyFilter")
+            elif case == "manual_hidden":
+                ws.Rows.getByIndex(7).IsVisible = False
+            elif case == "sheet_protected":
+                ws.protect("")
+            elif case == "structure_protected":
+                s.doc.protect("")
+            elif case == "mixed_locked":
+                ws.getCellByPosition(9, 5).CellProtection = _unlocked(ws.getCellByPosition(9, 5).CellProtection)
+            elif case == "all_unlocked":
+                for r in range(4, 12):
+                    ws.getCellByPosition(9, r).CellProtection = _unlocked(ws.getCellByPosition(9, r).CellProtection)
+            elif case == "empty":
+                for r in range(4, 12):
+                    ws.getCellByPosition(0, r).setString("")
+                    ws.getCellByPosition(9, r).setString("")
+            s.doc.setModified(False)
+            before = state_snapshot(s.doc)
+            rep = report_of(s)
+            after = state_snapshot(s.doc)
+            assert not rep.startswith("DRY RUN ABORTED"), (case, rep)
+            assert before == after, case
+            assert not s.doc.isModified(), case
+            if case == "empty":
+                assert re.search(r"\n  Rows read\s*:\s*0\n", rep), rep
+        finally:
+            s.close()
+
+
+@lo_only
+def test_out_of_range_abort_leaves_workbook_unchanged():
+    s, ws = _filled_session()
+    try:
+        ws.getCellByPosition(0, 39).setString("B-0040")
+        ws.getCellByPosition(9, 39).setString("Absage")
+        s.doc.setModified(False)
+        before = state_snapshot(s.doc)
+        txt = str(s.call("modProbeSnap", "ScanWithCap"))        # test seam: expected rows 5-14
+        after = state_snapshot(s.doc)
+        assert txt.startswith("ABORT:") and "outside the expected range" in txt, txt
+        assert before == after and not s.doc.isModified()
+        # production capacity: row 40 is inside, the dry run completes
+        rep = report_of(s)
+        assert not rep.startswith("DRY RUN ABORTED"), rep
+        assert re.search(r"\n  Rows read\s*:\s*36\n", rep), rep       # rows 5-40
+        assert re.search(r"\n  Rows classified\s*:\s*9\n", rep), rep
+        assert re.search(r"\n  Blank rows skipped\s*:\s*27\n", rep), rep
+        assert state_snapshot(s.doc) == before
+    finally:
+        s.close()
+
+
 # ------------------------------- abort cases (18, 19 and more) -------------------------------
 
 def report_of(s):
