@@ -719,51 +719,64 @@ Private Function ReadTableFilterState(ByVal ws As Worksheet) As String
     End If
 End Function
 
+' Fills the filter part of the preflight from the RAW property values (Empty/Null/error = the host
+' could not tell).  Pure: this is also the seam that lets the tests simulate what Microsoft Excel
+' returns for FilterMode in an environment (LibreOffice) that does not support the property.
+Public Sub ApplyFilterStates(ByRef pf As Variant, ByVal autoFilterRaw As Variant, _
+                             ByVal filterModeRaw As Variant, ByVal tableState As String)
+    pf(PF_AUTOFILTER) = StateFromBoolean(autoFilterRaw)
+    pf(PF_FILTER_MODE) = StateFromBoolean(filterModeRaw)
+    pf(PF_TABLE_FILTER) = tableState
+    pf(PF_FILTER_APPLIED) = CombineFilterApplied(CStr(pf(PF_FILTER_MODE)), CStr(pf(PF_TABLE_FILTER)))
+End Sub
+
+' Fills the protection part of the preflight from the RAW property values (pure, see above).
+Public Sub ApplyProtectionStates(ByRef pf As Variant, ByVal sheetProtectedRaw As Variant, _
+                                 ByVal structureProtectedRaw As Variant)
+    pf(PF_SHEET_PROT) = StateFromBoolean(sheetProtectedRaw)
+    pf(PF_WB_PROT) = StateFromBoolean(structureProtectedRaw)
+End Sub
+
 ' Reads (never sets) AutoFilter, filter mode, protection and workbook structure protection.
 Private Sub ReadSheetStates(ByVal ws As Worksheet, ByRef pf As Variant)
-    Dim v As Variant
-    v = Empty
+    Dim vAuto As Variant, vFilter As Variant, vProt As Variant, vStruct As Variant
+    vAuto = Empty
     On Error Resume Next
-    v = ws.AutoFilterMode
+    vAuto = ws.AutoFilterMode
     If Err.Number <> 0 Then
         Err.Clear
-        v = Empty
+        vAuto = Empty
     End If
     On Error GoTo 0
-    pf(PF_AUTOFILTER) = StateFromBoolean(v)
 
-    v = Empty
+    vFilter = Empty
     On Error Resume Next
-    v = ws.FilterMode
+    vFilter = ws.FilterMode
     If Err.Number <> 0 Then
         Err.Clear
-        v = Empty
+        vFilter = Empty
     End If
     On Error GoTo 0
-    pf(PF_FILTER_MODE) = StateFromBoolean(v)
+    ApplyFilterStates pf, vAuto, vFilter, ReadTableFilterState(ws)
 
-    pf(PF_TABLE_FILTER) = ReadTableFilterState(ws)
-    pf(PF_FILTER_APPLIED) = CombineFilterApplied(CStr(pf(PF_FILTER_MODE)), CStr(pf(PF_TABLE_FILTER)))
-
-    v = Empty
+    vProt = Empty
     On Error Resume Next
-    v = ws.ProtectContents
+    vProt = ws.ProtectContents
     If Err.Number <> 0 Then
         Err.Clear
-        v = Empty
+        vProt = Empty
     End If
     On Error GoTo 0
-    pf(PF_SHEET_PROT) = StateFromBoolean(v)
 
-    v = Empty
+    vStruct = Empty
     On Error Resume Next
-    v = ThisWorkbook.ProtectStructure
+    vStruct = ThisWorkbook.ProtectStructure
     If Err.Number <> 0 Then
         Err.Clear
-        v = Empty
+        vStruct = Empty
     End If
     On Error GoTo 0
-    pf(PF_WB_PROT) = StateFromBoolean(v)
+    ApplyProtectionStates pf, vProt, vStruct
 End Sub
 
 ' Number of hidden rows in firstRow..lastRow (hidden by hand OR by a filter: both are counted).
@@ -818,7 +831,7 @@ End Function
 
 ' Values of one column of firstRow..lastRow as a 1-based 1-D array (Empty if there are no rows).
 ' ok = False when the range could not be read (error text in problem).
-Private Function ReadColumnValues(ByVal ws As Worksheet, ByVal col As Long, ByVal firstRow As Long, _
+Public Function ReadColumnValues(ByVal ws As Worksheet, ByVal col As Long, ByVal firstRow As Long, _
                                   ByVal lastRow As Long, ByRef ok As Boolean, ByRef problem As String) As Variant
     Dim v As Variant
     Dim out() As Variant
@@ -913,6 +926,13 @@ Private Function CountKeyRowsOnSheet(ByVal ws As Worksheet, ByVal firstRow As Lo
     CountKeyRowsOnSheet = n
 End Function
 
+' Number of rows of the range that is to be read (0 when nothing is to be read).
+Private Function ReadRangeSize(ByVal pf As Variant) As Long
+    If CLng(pf(PF_READ_FIRST)) > 0 And CLng(pf(PF_READ_LAST)) >= CLng(pf(PF_READ_FIRST)) Then
+        ReadRangeSize = CLng(pf(PF_READ_LAST)) - CLng(pf(PF_READ_FIRST)) + 1
+    End If
+End Function
+
 ' A text if the preflight forbids to continue (the report must not look complete), else "".
 Public Function PreflightAbortReason(ByVal pf As Variant) As String
     PreflightAbortReason = ""
@@ -922,6 +942,9 @@ Public Function PreflightAbortReason(ByVal pf As Variant) As String
         PreflightAbortReason = pf(PF_OUT_OF_RANGE) & " row(s) with an ID or a status lie outside the expected range (rows " & _
             pf(PF_OOR_FIRST) & "-" & pf(PF_OOR_LAST) & ", expected rows " & pf(PF_EXP_FIRST) & "-" & pf(PF_EXP_LAST) & _
             "); a dry run that ignores them would look complete although it is not"
+    ElseIf CLng(pf(PF_ROWS_READ)) <> ReadRangeSize(pf) Then
+        PreflightAbortReason = "row count mismatch: " & pf(PF_ROWS_READ) & " row(s) were read but the range " & _
+            pf(PF_READ_FIRST) & "-" & pf(PF_READ_LAST) & " has " & ReadRangeSize(pf)
     ElseIf CLng(pf(PF_ROWS_READ)) <> CLng(pf(PF_ROWS_CLASSIFIED)) + CLng(pf(PF_ROWS_SKIPPED)) Then
         PreflightAbortReason = "row count mismatch: rows read " & pf(PF_ROWS_READ) & " <> classified " & _
             pf(PF_ROWS_CLASSIFIED) & " + blank rows skipped " & pf(PF_ROWS_SKIPPED)
@@ -1044,7 +1067,7 @@ Public Function StatusMigrationScanEx(ByRef res As Variant, ByRef errorText As S
     Dim problem As String
     Dim lastRow As Long, firstRow As Long, r As Long, i As Long, n As Long, k As Long
     Dim nOfficial As Long, nCustom As Long
-    Dim nIdNoStatus As Long, nStatusNoId As Long, nOor As Long
+    Dim nIdNoStatus As Long, nStatusNoId As Long, nOor As Long, nSkipped As Long
     Dim oorFirst As Long, oorLast As Long, unreadable As Long
     Dim item As Variant
     Dim v As Variant
@@ -1107,6 +1130,10 @@ Public Function StatusMigrationScanEx(ByRef res As Variant, ByRef errorText As S
     pf(PF_OUT_OF_RANGE) = nOor
     pf(PF_OOR_FIRST) = oorFirst
     pf(PF_OOR_LAST) = oorLast
+    If nOor > 0 Then
+        errorText = PreflightAbortReason(pf)
+        Exit Function
+    End If
 
     If lastRow >= firstRow Then
         ok = True
@@ -1124,7 +1151,7 @@ Public Function StatusMigrationScanEx(ByRef res As Variant, ByRef errorText As S
             errorText = problem
             Exit Function
         End If
-        pf(PF_ROWS_READ) = lastRow - firstRow + 1
+        pf(PF_ROWS_READ) = UBound(vals, 1)
         pf(PF_HIDDEN) = ReadHiddenRows(wsApp, firstRow, lastRow, unreadable)
         pf(PF_HIDDEN_UNREADABLE) = unreadable
         pf(PF_LOCKED) = ReadStatusLock(wsApp, firstRow, lastRow)
@@ -1149,11 +1176,13 @@ Public Function StatusMigrationScanEx(ByRef res As Variant, ByRef errorText As S
                 n = n + 1
                 If Len(idText) > 0 And Not fml(i) And IsBlankValue(v) Then nIdNoStatus = nIdNoStatus + 1
                 If Len(idText) = 0 Then nStatusNoId = nStatusNoId + 1
+            Else
+                nSkipped = nSkipped + 1
             End If
         Next i
     End If
     pf(PF_ROWS_CLASSIFIED) = n
-    pf(PF_ROWS_SKIPPED) = CLng(pf(PF_ROWS_READ)) - n
+    pf(PF_ROWS_SKIPPED) = nSkipped
     pf(PF_ID_NO_STATUS) = nIdNoStatus
     pf(PF_STATUS_NO_ID) = nStatusNoId
 

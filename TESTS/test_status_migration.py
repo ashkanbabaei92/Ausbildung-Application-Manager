@@ -271,6 +271,23 @@ class TestMigrationInLibreOffice:
         assert n >= 150, "suspiciously few checks: %s" % result
 
 
+@lo_only
+class TestPreflightInLibreOffice:
+    """Phase 5: the VBA preflight tests (pure checks and 20 worksheet scenarios incl. S5)."""
+
+    def test_preflight_pure_checks(self, mig_sess):
+        result = str(mig_sess.call("modTestStatusMigration", "TestStatusMigrationPreflightPureReport"))
+        assert result.startswith("PASS"), result
+        n = int(re.match(r"PASS: (\d+) checks", result).group(1))
+        assert n >= 80, "suspiciously few checks: %s" % result
+
+    def test_preflight_worksheet_scenarios(self, mig_sess):
+        result = str(mig_sess.call("modTestStatusMigration", "TestStatusMigrationPreflightSheetReport"))
+        assert result.startswith("PASS"), result
+        m = re.match(r"PASS: (\d+) checks, (\d+) scenarios", result)
+        assert m and int(m.group(1)) >= 200 and int(m.group(2)) >= 15, result
+
+
 # --------------------------- independent no-change proof via UNO -----------------------------
 
 def snapshot(doc):
