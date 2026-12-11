@@ -705,9 +705,13 @@ Public Function TestStatusMigrationPreflightPureReport() As String
     Check InStr(modStatusMigration.PreflightAbortReason(pf), "row count mismatch") > 0, "abort: read <> classified + skipped"
     pf(modStatusMigration.PF_ROWS_SKIPPED) = 1: pf(modStatusMigration.PF_INDEP_COUNT) = 5
     Check InStr(modStatusMigration.PreflightAbortReason(pf), "independent") > 0, "abort: independent count differs"
-    pf(modStatusMigration.PF_INDEP_COUNT) = 4: pf(modStatusMigration.PF_ROWS_READ) = 6
-    Check InStr(modStatusMigration.PreflightAbortReason(pf), "row count mismatch") > 0, "abort: rows read <> size of the range"
-    pf(modStatusMigration.PF_ROWS_READ) = 5
+    ' rows read <> size of the range, while read = classified + skipped and the independent count agrees:
+    ' ONLY the range-size check can fire here (it must not be masked by the other count checks)
+    pf(modStatusMigration.PF_ROWS_READ) = 6: pf(modStatusMigration.PF_ROWS_CLASSIFIED) = 5
+    pf(modStatusMigration.PF_ROWS_SKIPPED) = 1: pf(modStatusMigration.PF_INDEP_COUNT) = 5
+    Check InStr(modStatusMigration.PreflightAbortReason(pf), "were read but the range") > 0, "abort: rows read <> size of the range (only this check applies)"
+    pf(modStatusMigration.PF_ROWS_READ) = 5: pf(modStatusMigration.PF_ROWS_CLASSIFIED) = 4: pf(modStatusMigration.PF_INDEP_COUNT) = 4
+    Check Len(modStatusMigration.PreflightAbortReason(pf)) = 0, "abort: record is consistent again"
     pf(modStatusMigration.PF_OUT_OF_RANGE) = 2: pf(modStatusMigration.PF_OOR_FIRST) = 3010: pf(modStatusMigration.PF_OOR_LAST) = 3020
     pf(modStatusMigration.PF_EXP_FIRST) = 5: pf(modStatusMigration.PF_EXP_LAST) = 3004
     Check InStr(modStatusMigration.PreflightAbortReason(pf), "outside the expected range") > 0, "abort: data outside the expected range"

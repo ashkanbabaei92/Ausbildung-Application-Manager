@@ -896,6 +896,187 @@ def test_mutation_is_detected(mid, old, new, which, expected_text):
     assert expected_text.lower() in target.lower(), (mid, target[:600])
 
 
+# ---------------------------------------------------------------------------------------------
+# Phase 5: mutation tests of the PREFLIGHT
+# ---------------------------------------------------------------------------------------------
+PF_PURE = "TestStatusMigrationPreflightPureReport"
+PF_SHEET = "TestStatusMigrationPreflightSheetReport"
+
+
+def _preflight_report_of(src_utf8, func):
+    """Same build/load path as _reports_with_migration_src, but runs ONE named preflight report."""
+    import build_vba
+    tmp = tempfile.mkdtemp(prefix="mut_pf_")
+    try:
+        os.makedirs(os.path.join(tmp, "src"))
+        with open(os.path.join(tmp, "src", "modStatusMigration.bas"), "w", encoding="utf-8") as fh:
+            fh.write(src_utf8)
+        assert build_vba.build(os.path.join(tmp, "src"), os.path.join(tmp, "out")) == 0
+        with open(os.path.join(tmp, "out", "modStatusMigration.bas"), encoding="ascii", newline="") as fh:
+            built = fh.read().replace("\r\n", "\n")
+        mods = [m for m in MODULES if m != "modStatusMigration"]
+        s = new_session(modules=mods, extra_sources={"modStatusMigration": built})
+        try:
+            return str(s.call("modTestStatusMigration", func))
+        finally:
+            s.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@lo_only
+def test_p5_mutation_control_before_unmodified_module_passes():
+    """Control BEFORE the mutants: the unchanged source passes both preflight reports through the
+    exact path the mutants use - otherwise a FAIL below could come from the harness."""
+    src = read("SRC/modStatusMigration.bas")
+    assert _preflight_report_of(src, PF_PURE).startswith("PASS")
+    rep = _preflight_report_of(src, PF_SHEET)
+    assert rep.startswith("PASS"), rep
+
+
+# (id, old text (must occur exactly once), new text, which report must FAIL, text the failure must name)
+# "pure" = TestStatusMigrationPreflightPureReport, "sheet" = TestStatusMigrationPreflightSheetReport.
+# Every mutant breaks one preflight rule of the specification (Unknown is never turned into No,
+# Mixed is never collapsed, hidden rows are counted, out-of-range data aborts, ...).
+P5_MUTATIONS = [
+    # ---- pure logic ----
+    ("combine_unknown_becomes_no",
+     "    Else\n        CombineFilterApplied = PF_UNKNOWN\n",
+     "    Else\n        CombineFilterApplied = PF_NO\n",
+     "pure", "Combine No/Unknown"),
+    ("table_filter_ignored_in_combine",
+     "    If StrComp(sheetState, PF_YES, vbBinaryCompare) = 0 Or StrComp(tableState, PF_YES, vbBinaryCompare) = 0 Then\n",
+     "    If StrComp(sheetState, PF_YES, vbBinaryCompare) = 0 Then\n",
+     "pure", "Combine Unknown/Yes"),
+    ("unsupported_property_becomes_no",
+     "    StateFromBoolean = PF_UNKNOWN\n    If IsArray(v) Then Exit Function\n",
+     "    StateFromBoolean = PF_NO\n    If IsArray(v) Then Exit Function\n",
+     "pure", "StateFromBoolean(Null)"),
+    ("hidden_cause_guessed_manual",
+     "    Else\n        HiddenRowsCause = PF_CAUSE_UNKNOWN\n    End If\nEnd Function",
+     "    Else\n        HiddenRowsCause = PF_CAUSE_MANUAL\n    End If\nEnd Function",
+     "pure", "hidden + filter unknown"),
+    ("locked_mixed_collapsed",
+     "    If nLocked > 0 And nUnlocked > 0 Then\n",
+     "    If nLocked > 99 And nUnlocked > 0 Then\n",
+     "pure", "locked: mixed"),
+    ("locked_unreadable_cells_ignored",
+     "    ElseIf nUnknown > 0 Then\n        LockedStateFromCounts = PF_UNKNOWN\n",
+     "    ElseIf nUnknown > 99 Then\n        LockedStateFromCounts = PF_UNKNOWN\n",
+     "pure", "locked: only unreadable"),
+    ("abort_ignores_out_of_range_data",
+     "    ElseIf CLng(pf(PF_OUT_OF_RANGE)) > 0 Then\n",
+     "    ElseIf CLng(pf(PF_OUT_OF_RANGE)) > 99999 Then\n",
+     "pure", "abort: data outside the expected range"),
+    ("abort_ignores_independent_count",
+     "    ElseIf CLng(pf(PF_INDEP_COUNT)) <> CLng(pf(PF_ROWS_CLASSIFIED)) Then\n",
+     "    ElseIf False Then\n",
+     "pure", "abort: independent count differs"),
+    ("abort_ignores_range_size_mismatch",
+     "    ElseIf CLng(pf(PF_ROWS_READ)) <> ReadRangeSize(pf) Then\n",
+     "    ElseIf False Then\n",
+     "pure", "rows read <> size of the range"),
+    ("empty_workbook_aborts",
+     "    ElseIf CLng(pf(PF_ROWS_READ)) <> ReadRangeSize(pf) Then\n",
+     "    ElseIf CLng(pf(PF_ROWS_READ)) <= 0 Then\n",
+     "pure", "workbook without rows"),
+    # ---- real worksheet scenarios ----
+    ("empty_workbook_aborts_in_scan",
+     "    ElseIf CLng(pf(PF_ROWS_READ)) <> ReadRangeSize(pf) Then\n",
+     "    ElseIf CLng(pf(PF_ROWS_READ)) <= 0 Then\n",
+     "sheet", "P14 empty workbook does not abort"),
+    ("worksheet_protection_not_read",
+     "    vProt = ws.ProtectContents\n",
+     "    vProt = False\n",
+     "sheet", "P6 worksheet protected"),
+    ("structure_protection_not_read",
+     "    vStruct = ThisWorkbook.ProtectStructure\n",
+     "    vStruct = False\n",
+     "sheet", "P11 workbook structure protected"),
+    ("locked_state_not_read",
+     "        v = ws.Cells(r, modApplications.APP_COL_STATUS).Locked\n",
+     "        v = True\n",
+     "sheet", "P9 all status cells unlocked"),
+    ("hidden_rows_not_counted",
+     "            If v Then n = n + 1\n",
+     "            If v Then n = n + 0\n",
+     "sheet", "P3 4 rows hidden"),
+    ("out_of_range_data_not_counted",
+     "    If actLast <= expLast Then Exit Function\n",
+     "    Exit Function\n",
+     "sheet", "P18 data outside the expected range"),
+    ("status_only_rows_not_classified",
+     "            take(i) = (Len(idText) > 0) Or fml(i) Or Not IsBlankValue(v)\n",
+     "            take(i) = (Len(idText) > 0) Or fml(i)\n",
+     "sheet", "P15-17"),
+    # mutants that make the preflight CHANGE the workbook (also caught by the static write scan)
+    ("dry_run_unprotects_the_sheet",
+     "    ReadSheetStates wsApp, pf\n",
+     "    ReadSheetStates wsApp, pf\n    wsApp.Unprotect\n",
+     "sheet", "state (filter/protection/hidden/locked) identical before/after"),
+    ("dry_run_unlocks_status_cells",
+     "        v = ws.Cells(r, modApplications.APP_COL_STATUS).Locked\n",
+     "        v = ws.Cells(r, modApplications.APP_COL_STATUS).Locked\n"
+     "        ws.Cells(r, modApplications.APP_COL_STATUS).Locked = False\n",
+     "sheet", "identical before/after"),
+    ("dry_run_unhides_rows",
+     "        v = ws.Rows(r).Hidden\n",
+     "        v = ws.Rows(r).Hidden\n        ws.Rows(r).Hidden = False\n",
+     "sheet", "state (filter/protection/hidden/locked) identical before/after"),
+]
+
+
+def test_p5_mutation_ids_unique_and_anchors_valid():
+    """Cheap static guard: every anchor occurs exactly once, the mutation changes the source."""
+    original = read("SRC/modStatusMigration.bas").replace("\r\n", "\n")
+    ids = [m[0] for m in P5_MUTATIONS]
+    assert len(ids) == len(set(ids))
+    for mid, old, new, which, text in P5_MUTATIONS:
+        assert which in ("pure", "sheet"), mid
+        assert old != new, "mutation %s is a no-op" % mid
+        assert original.count(old) == 1, "anchor of %s not found exactly once" % mid
+        assert original.replace(old, new) != original, mid
+        assert text.strip(), mid
+
+
+@lo_only
+@pytest.mark.parametrize("mid,old,new,which,expected_text", P5_MUTATIONS, ids=[m[0] for m in P5_MUTATIONS])
+def test_p5_mutation_is_detected(mid, old, new, which, expected_text):
+    """A real fault in the preflight must make the matching VBA preflight report FAIL, and the
+    failure must NAME the broken rule.  An empty result / runtime error is not a detection."""
+    original = read("SRC/modStatusMigration.bas")
+    assert old != new, "mutation is a no-op"
+    assert original.count(old) == 1, "mutation target not found exactly once: %r" % old
+    mutated = original.replace(old, new)
+    assert mutated != original
+    func = PF_PURE if which == "pure" else PF_SHEET
+    rep = _preflight_report_of(mutated, func)
+    assert rep.strip() != "" and rep.startswith(("PASS", "FAIL")), \
+        "report of mutant %s is empty or an error: %r" % (mid, rep[:200])
+    assert rep.startswith("FAIL"), "mutant %s was NOT detected by the %s report: %r" % (mid, which, rep[:300])
+    assert expected_text.lower() in rep.lower(), (mid, rep[:800])
+
+
+@lo_only
+def test_p5_mutation_control_after_unmodified_module_still_passes():
+    """Control AFTER the mutants (the mutants only ever lived in temporary copies)."""
+    src = read("SRC/modStatusMigration.bas")
+    assert _preflight_report_of(src, PF_PURE).startswith("PASS")
+    rep = _preflight_report_of(src, PF_SHEET)
+    assert rep.startswith("PASS"), rep
+
+
+def test_write_scanner_flags_the_p5_writing_mutants():
+    original = read("SRC/modStatusMigration.bas").replace("\r\n", "\n")
+    assert not write_findings(original)
+    n = 0
+    for mid, old, new, _which, _t in P5_MUTATIONS:
+        if mid.startswith("dry_run_"):
+            n += 1
+            assert write_findings(original.replace(old, new)), mid
+    assert n == 3
+
+
 def test_write_scanner_flags_the_writing_mutants():
     """The two mutants that make the dry run WRITE are also caught by the static scan."""
     original = read("SRC/modStatusMigration.bas")
