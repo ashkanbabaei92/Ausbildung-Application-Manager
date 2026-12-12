@@ -23,6 +23,8 @@ Still read-only: no migration, no cell/protection/filter/visibility change, no b
 - The pure test "rows read <> size of the range" was masked by the earlier read = classified + skipped check, so the
   mutant that disabled the range-size check survived. The test now builds a record where only that check can fire.
 
+- README, "Phase 5 preflight: manual Excel checklist" (independent audit, 2026-12-12, checked against the code and measured in LibreOffice): step 13 named column B as the abort trigger - only the ID (A) and Status (J) columns are checked; step 4 claimed that the sheet test restores the workbook - it resets the sheet states to neutral, clears `Bewerbungen` A5:U3010 and overwrites `Listen` A5:B54; missing instructions to create the two sheets, to save before each run (`ThisWorkbook.Saved`) and to remove the AutoFilter before creating a table; hidden-row cause in step 8 is exactly `Manual` in Excel; the `SUMPRODUCT(LEN())` checksum replaced by a content printout; `/tmp/t` replaced by any folder. No code changed.
+
 ### Known limits
 - LibreOffice raises error 423 for `FilterMode` and `ListObjects` -> filter states are `Unknown` there (see README
   "Testing limits", item 7). Not verified in real Microsoft Excel.

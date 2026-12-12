@@ -358,44 +358,78 @@ in an independent engine, but it is not Excel. Known differences, all found whil
 ### Phase 5 preflight: manual Excel checklist (scratch workbook only, never your real file)
 
 Status: **NOT yet verified in real Microsoft Excel.** LibreOffice cannot answer `FilterMode` / `ListObjects`
-(error 423 -> `Unknown`); Excel can. Work on a copy, e.g. `Preflight_Test.xlsm`.
+(error 423 -> `Unknown`); Excel can. Work on a copy, e.g. `Preflight_Test.xlsm`. Every expected value below is
+derived from the code and from LibreOffice measurements; none of it has been observed in Excel yet.
 
 A. Compile
-1. New workbook, Alt+F11, File > Import File: all `VBA/*.bas`; then build the tests
-   `python3 TOOLS/build_vba.py --src TESTS/vba --out /tmp/t` and import `/tmp/t/*.bas`.
+1. New workbook, Alt+F11, File > Import File: the 7 files `VBA/*.bas` (never `SRC/*.bas`: those are UTF-8 sources
+   and are not importable). Then build the 4 test modules into any folder you like
+   (`python3 TOOLS/build_vba.py --src TESTS/vba --out <folder>`; on Windows `python TOOLS\build_vba.py ...`) and
+   import `<folder>/*.bas`. `VBA/*.bas` is generated from `SRC/*.bas`; `python3 TOOLS/build_vba.py --check`
+   must say `BUILD OK: 7 module(s)`.
 2. Debug > Compile VBAProject. Expected: no message. (Earlier a module-level `Private m_Scen` after the first
    procedure would have failed here with "Only comments may appear after End Sub..."; `lint_vba.py` now reports
    it as E012.) Send me the message + line if anything appears.
-3. Immediate window: `?modTestStatusMigration.TestStatusMigrationPreflightPureReport()` -> `PASS: 84 checks`.
+3. Immediate window (Ctrl+G): `?modTestStatusMigration.TestStatusMigrationPreflightPureReport()` -> `PASS: 84 checks`.
 
-B. Build the test data (sheets `Bewerbungen`, `Listen`)
-4. Run `?modTestStatusMigration.TestStatusMigrationPreflightSheetReport()` once on the scratch workbook
-   (expected `PASS: 212 checks, 17 scenarios`; values that were `Unknown` in LibreOffice may be real in Excel -
-   a FAIL that only concerns Unknown vs Yes/No is a test-expectation question, report it, do not edit anything).
-   It restores the workbook state itself. Afterwards make sure both sheets still contain a few rows
-   (header row 4 as in the application, 10 official statuses on `Listen`).
+B. Sheets and test data
+4. Create two empty sheets named exactly `Bewerbungen` and `Listen` (the workbook has no setup routine; without
+   them the sheet test returns `FAIL: sheets missing`). Then run
+   `?modTestStatusMigration.TestStatusMigrationPreflightSheetReport()` once (expected
+   `PASS: 212 checks, 17 scenarios`; values that were `Unknown` in LibreOffice may be real in Excel - a FAIL that only
+   concerns Unknown vs Yes/No is a test-expectation question, report it, do not edit anything).
+   **This test is destructive (measured in LibreOffice).** It writes the headers into row 4 of `Bewerbungen`,
+   overwrites `Listen` A5:A54 / B5:B54 (A = the 10 official statuses + the custom status `Wartelist`;
+   B = `Zusage`, `Absage`), and at the end CLEARS `Bewerbungen` A5:U3010. It resets the sheet to a NEUTRAL state (no
+   AutoFilter, no protection, no hidden row, all status cells locked, workbook structure unprotected) - not to the state
+   you had before. It restores no data. Other `Listen` columns and everything below row 3010 are not touched, but
+   an ID or status value in column A or J of `Bewerbungen` below row 3010 makes the test FAIL (the dry run correctly
+   aborts on it; measured with A3201).
+   Consequently: run it only on a disposable workbook, and before the manual states (C). Afterwards `Bewerbungen`
+   has headers but no data rows: type the data for C yourself (step 5).
 
 C. Manual states - for each, run the dry run and look at the preflight block of the report
-   (Immediate window: `?modStatusMigration.StatusMigrationDryRunReport()`; the report contains the preflight block).
+   (Immediate window: `?modStatusMigration.StatusMigrationDryRunReport()`; the report contains the preflight block;
+   the Immediate window keeps only the last ~200 lines - with the 8 test rows the report is about 50 lines).
+   Save the scratch workbook as `.xlsm` first.
    Before each run, note: sheet count/names, a few cell values/formulas, hidden rows, filter, protection.
-5. Baseline: no filter, no protection -> filters "No", protection "No", Locked state as formatted.
-6. AutoFilter on (Data > Filter) but nothing filtered -> AutoFilter = Yes, applied filter (FilterMode) = No.
-7. Filter the Status column so some rows disappear -> FilterMode = Yes, hidden rows counted, **those rows are
-   still read and classified**; the cause is reported as filter-or-manual, never guessed as manual.
-8. Remove the filter; hide 2 rows by hand (right-click > Hide) -> hidden rows = 2, cause Manual/Unknown, no filter.
-9. ListObject: select the data, Insert > Table, filter one table column -> "Filter applied (table)" = Yes.
-   Then without a table filter -> No (not Unknown).
+5. Baseline. Enter 8 data rows: `A5:A12` = `B-0001`..`B-0008`, `J5:J12` = statuses such as `Beworben`, `beworben`,
+   `Absage`, `Absage`, `Entwurf`, `Unbekannt`, `Absage`, `Zusage`. No filter, no protection -> "Filter applied"
+   `No`, protection `No`, "Status cells locked" `All Locked` (cells are locked by default).
+6. AutoFilter on (select A4, Data > Filter) but nothing filtered -> AutoFilter = Yes, "Filter applied (sheet)" = No,
+   "Filter applied" = No.
+7. Filter the Status column (for example only `Absage`) so some of rows 5-12 disappear -> "Filter applied (sheet)" =
+   Yes, hidden rows counted, **those rows are still read and classified** (Rows read / classified stay 8); the cause
+   is reported as `Filter and/or manual`, never guessed as manual.
+8. Remove the filter and the AutoFilter (Data > Filter off); hide 2 rows by hand inside the data rows (e.g. rows 6
+   and 9: right-click > Hide) -> hidden rows = 2, cause exactly `Manual` (Excel can read the filter state, and there
+   is no filter). `Unknown` here would be unexpected: report it. Rows hidden outside the data rows are not counted.
+9. ListObject: first switch the sheet AutoFilter off (so that sheet filter and table filter are not mixed). Select A4:U12,
+   Insert > Table (header row yes), filter one table column so rows disappear -> "Filter applied (table)" = Yes and
+   "Filter applied" = Yes. Clear the table filter -> "Filter applied (table)" = No (not Unknown). Also note and report
+   what "Worksheet AutoFilter" and "Filter applied (sheet)" show while a table filter is active (not yet observed).
+   Afterwards convert the table back to a range (Table Design > Convert to Range) and unhide all rows.
 10. Sheet protection: Review > Protect Sheet (no password) -> worksheet protected = Yes. Unprotect afterwards.
-11. Locked state of the Status column (Format Cells > Protection): all Locked -> "All Locked"; unlock all Status
-    cells -> "All Unlocked"; unlock only some -> "Mixed".
+11. Locked state of the Status cells of the data rows read (J5:J12; Format Cells > Protection): all Locked ->
+    "All Locked"; unlock all of them -> "All Unlocked"; unlock only some of them -> "Mixed". Cells outside the rows read
+    do not count. Re-lock afterwards.
 12. Workbook structure: Review > Protect Workbook (Structure) -> structure protected = Yes. Unprotect afterwards.
-13. Abort: type any value into a cell far below the expected range (e.g. row 5000 of column B) -> the dry run
-    must ABORT with a message about data outside the expected range; remove the value afterwards.
+13. Abort: type any value into column A (ID) or column J (Status) far below the expected range (e.g. `A5000` or
+    `J5000`; the expected range is rows 5-3004, row 3004 is still fine, row 3005 aborts) -> the dry run must ABORT
+    with `DRY RUN ABORTED: ... outside the expected range`. Values in other columns (e.g. company in B5000, notes,
+    the Jalali date column) are NOT checked and do NOT abort (measured: B, N, S, U); a whitespace-only status or a
+    formula that returns "" below the range does not abort either. Remove the value afterwards.
 
 D. Before/after comparison (do this for steps 5-12)
-14. Before the run: note sheet names/count; `?ThisWorkbook.Worksheets.Count`; checksum of the data, e.g. in a
-    spare sheet `=SUMPRODUCT(LEN(Bewerbungen!A1:U200))`; hidden-row list; filter on/off; protection and Locked
-    state; `?ThisWorkbook.Saved` (True right after saving).
+14. Before the run: note sheet names/count; `?ThisWorkbook.Worksheets.Count`; hidden-row list; filter on/off;
+    protection and Locked state. For the cell content do not use a length checksum such as
+    `=SUMPRODUCT(LEN(...))` (it cannot see `beworben` -> `Beworben`, and a helper sheet changes the sheet count);
+    print the Status and "Geaendert am" cells instead, before and after, and compare the two printouts:
+    `For Each c In ThisWorkbook.Worksheets("Bewerbungen").Range("J5:J60,U5:U60").Cells: If c.Formula <> "" Then Debug.Print c.Address(0, 0), c.Formula: Next c`
+    (one line in the Immediate window; not yet run in Excel - if it does not parse, put the loop into a scratch Sub). Changing a filter, hiding a row or protecting makes the workbook "dirty":
+    press Ctrl+S after setting up each state and BEFORE the run, then `?ThisWorkbook.Saved` must be `True`.
+    Control: ask `?ThisWorkbook.Saved` twice without running anything; if it flips to `False` by itself
+    (volatile formulas), the Saved check is meaningless for that workbook.
 15. Run the dry run. After it: the same values must be identical, no new sheet, rows still hidden / still
     filtered (the dry run must not clear the filter or unhide rows), protection unchanged, Status cells still
     Locked/Unlocked as before, no value in `Status` or `Geaendert am` changed, and `ThisWorkbook.Saved` still True
